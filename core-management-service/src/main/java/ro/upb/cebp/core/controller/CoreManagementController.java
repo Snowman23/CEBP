@@ -2,178 +2,60 @@ package ro.upb.cebp.core.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.web.bind.annotation.*;
-import ro.upb.cebp.common.dto.CreateProposalRequest;
-import ro.upb.cebp.common.dto.OperationalProposalDto;
-import ro.upb.cebp.common.dto.SourceStatusDto;
-import ro.upb.cebp.common.enums.ProposalStatus;
-import ro.upb.cebp.common.enums.TransitSource;
-import ro.upb.cebp.common.events.NormalizedTransitEvent;
-import ro.upb.cebp.common.fixtures.SampleTransitFixtures;
-import ro.upb.cebp.common.topics.KafkaTopics;
+import ro.upb.cebp.common.dto.*;
+import ro.upb.cebp.common.enums.*;
+import ro.upb.cebp.core.service.*;
+import ro.upb.cebp.core.ingestion.HslMqttStreamingConnector;
+import java.util.*;
 
-import java.time.Instant;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicLong;
-
-/**
- * Member 1 Starter Controller — Exposes the exact OpenAPI contract needed by Member 2, Member 3, and Member 4.
- * Member 1 will expand this with JPA persistence into `core_db` and live HTTP/MQTT polling connectors.
- */
 @RestController
 @RequestMapping("/api/v1")
-@Tag(name = "Core Management & Transit Ingestion", description = "Manage public transit sources, simulate event bursts, and manage AI operational proposals")
+@Tag(name = "Core Management & Transit Ingestion", description = "Persistent sources, ingestion and operational proposals")
 public class CoreManagementController {
-
-    private static final Logger log = LoggerFactory.getLogger(CoreManagementController.class);
-
-    private final KafkaTemplate<String, Object> kafkaTemplate;
-    private final Map<TransitSource, AtomicLong> ingestedCounts = new ConcurrentHashMap<>();
-    private final List<OperationalProposalDto> proposals = new CopyOnWriteArrayList<>();
-
-    public CoreManagementController(KafkaTemplate<String, Object> kafkaTemplate) {
-        this.kafkaTemplate = kafkaTemplate;
-        for (TransitSource source : TransitSource.values()) {
-            ingestedCounts.put(source, new AtomicLong(0));
-        }
+    private final OperationalProposalService proposals; private final ProposalExecutionService execution;
+    private final SourceService sources; private final IngestionService ingestion;
+    private final TransitEventStore store; private final HslMqttStreamingConnector hsl;
+    public CoreManagementController(OperationalProposalService proposals, ProposalExecutionService execution,
+            SourceService sources, IngestionService ingestion, TransitEventStore store, HslMqttStreamingConnector hsl) {
+        this.proposals = proposals; this.execution = execution; this.sources = sources;
+        this.ingestion = ingestion; this.store = store; this.hsl = hsl;
     }
-
-    @GetMapping("/sources")
-    @Operation(summary = "List configured public transit data sources and ingestion telemetry")
-    public List<SourceStatusDto> getSources() {
-        Instant now = Instant.now();
-        return List.of(
-                new SourceStatusDto(
-                        TransitSource.TFNSW,
-                        "Transport for NSW Open Data (Sydney - Initial Scope)",
-                        true,
-                        "REPLAY_READY / API_BASICS_V1",
-                        ingestedCounts.get(TransitSource.TFNSW).get(),
-                        now,
-                        "https://api.transport.nsw.gov.au/v1/tp/departure_mon"
-                ),
-                new SourceStatusDto(
-                        TransitSource.TFL,
-                        "Transport for London Unified API (StopPoint Arrivals)",
-                        true,
-                        "LIVE_KEYLESS_JSON",
-                        ingestedCounts.get(TransitSource.TFL).get(),
-                        now,
-                        "https://api.tfl.gov.uk/StopPoint/{id}/Arrivals"
-                ),
-                new SourceStatusDto(
-                        TransitSource.HSL,
-                        "Helsinki Regional Transport (HFP v2 MQTT Stream)",
-                        true,
-                        "LIVE_KEYLESS_MQTT",
-                        ingestedCounts.get(TransitSource.HSL).get(),
-                        now,
-                        "mqtt://mqtt.hsl.fi:1883 (/hfp/v2/journey/ongoing/vp/#)"
-                ),
-                new SourceStatusDto(
-                        TransitSource.MTA,
-                        "NYC MTA Real-Time GTFS-RT Feeds",
-                        false,
-                        "OPTIONAL_STRETCH",
-                        ingestedCounts.get(TransitSource.MTA).get(),
-                        now,
-                        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-ace"
-                )
-        );
+    @GetMapping("/sources") @Operation(summary = "List persisted source status and ingestion counters")
+    public List<SourceStatusDto> getSources() { return sources.list(); }
+    @PostMapping("/sources/{source}/toggle") @Operation(summary = "Enable/disable a source and set its MQTT events-per-second limit")
+    public SourceStatusDto toggle(@PathVariable TransitSource source, @RequestParam(required = false) Boolean enabled,
+            @RequestParam(required = false) Integer rateLimit) { return sources.toggle(source, enabled, rateLimit); }
+    @GetMapping("/sources/{source}/diagnostics") @Operation(summary = "Inspect source errors, retries and rate limit")
+    public Map<String, Object> diagnostics(@PathVariable TransitSource source) {
+        var s = sources.get(source); var result = new LinkedHashMap<String, Object>();
+        result.put("source", source); result.put("lastError", s.lastError); result.put("lastAttemptAt", s.lastAttemptAt);
+        result.put("nextAttemptAt", s.nextAttemptAt); result.put("consecutiveFailures", s.consecutiveFailures);
+        result.put("eventsPerSecondLastMinute", store.rate(source));
+        result.put("rateLimit", s.rateLimit); result.put("mqttDroppedThisProcess", hsl.droppedMessages()); return result;
     }
-
-    @PostMapping("/ingest/simulate-burst")
-    @Operation(summary = "Generate and publish a batch of normalized transit events (TfNSW Sydney / Multi-city) to Kafka `transit.events.raw`")
-    public Map<String, Object> simulateBurst(
-            @RequestParam(defaultValue = "50") int eventCount,
-            @RequestParam(defaultValue = "true") boolean sydneyOnly
-    ) {
-        List<NormalizedTransitEvent> batch = sydneyOnly
-                ? SampleTransitFixtures.generateTfNswSydneyBatch(eventCount)
-                : SampleTransitFixtures.generateMultiCityMixBatch(eventCount);
-
-        int published = 0;
-        for (NormalizedTransitEvent event : batch) {
-            ingestedCounts.computeIfAbsent(event.source(), k -> new AtomicLong()).incrementAndGet();
-            try {
-                kafkaTemplate.send(KafkaTopics.TRANSIT_EVENTS_RAW, event.partitionKey(), event);
-                published++;
-            } catch (Exception e) {
-                log.warn("Kafka broker not reachable yet; event logged locally: {}", e.getMessage());
-            }
-        }
-        return Map.of(
-                "status", "PUBLISHED",
-                "topic", KafkaTopics.TRANSIT_EVENTS_RAW,
-                "requestedCount", eventCount,
-                "publishedToKafka", published,
-                "sampleEvent", batch.getFirst()
-        );
+    @PostMapping("/sources/{source}/poll") @Operation(summary = "Poll an enabled HTTP source now, respecting retry backoff")
+    public List<SourceStatusDto> poll(@PathVariable TransitSource source) { ingestion.poll(source); return sources.list(); }
+    @GetMapping("/ingest/status") @Operation(summary = "Read persisted event and Kafka delivery counts")
+    public Map<String, Long> status() { return store.status(); }
+    @GetMapping("/ingest/pending") @Operation(summary = "Inspect up to 20 pending Kafka deliveries and retry errors")
+    public List<Map<String, Object>> pending() { return store.pending(); }
+    @PostMapping("/ingest/simulate-burst") @Operation(summary = "Persist synthetic events and attempt confirmed Kafka delivery")
+    public Map<String, Object> simulateBurst(@RequestParam(defaultValue = "50") int eventCount,
+            @RequestParam(defaultValue = "true") boolean sydneyOnly) { return ingestion.burst(eventCount, sydneyOnly); }
+    @GetMapping("/proposals") @Operation(summary = "List operational proposals newest first")
+    public List<OperationalProposalDto> listProposals() { return proposals.listProposals(); }
+    @PostMapping("/proposals") @Operation(summary = "Create a pending operational proposal")
+    public OperationalProposalDto createProposal(@RequestBody CreateProposalRequest request) { return proposals.createProposal(request); }
+    @PostMapping("/proposals/{proposalId}/status") @Operation(summary = "Approve or reject a pending proposal")
+    public OperationalProposalDto updateProposalStatus(@PathVariable String proposalId, @RequestParam ProposalStatus status) {
+        var dto = proposals.updateProposalStatus(proposalId, status);
+        return status == ProposalStatus.APPROVED ? execution.execute(proposalId) : dto;
     }
-
-    @GetMapping("/proposals")
-    @Operation(summary = "List all operational proposals submitted by the AI Agent via MCP tools")
-    public List<OperationalProposalDto> listProposals() {
-        return proposals;
-    }
-
-    @PostMapping("/proposals")
-    @Operation(summary = "Submit a new operational change proposal (called by the Remote MCP Server tools)")
-    public OperationalProposalDto createProposal(@RequestBody CreateProposalRequest request) {
-        OperationalProposalDto dto = new OperationalProposalDto(
-                "prop-" + UUID.randomUUID().toString().substring(0, 8),
-                request.proposalType(),
-                ProposalStatus.PENDING,
-                request.targetSource() != null ? request.targetSource() : TransitSource.TFNSW,
-                request.targetRouteId(),
-                request.requestedWorkerCount(),
-                request.targetJobIds(),
-                request.title(),
-                request.reason(),
-                request.recommendedAction(),
-                request.createdByAgent() != null ? request.createdByAgent() : "AutonomousTransitOpsAgent",
-                Instant.now(),
-                null
-        );
-        proposals.add(0, dto);
-        return dto;
-    }
-
-    @PostMapping("/proposals/{proposalId}/status")
-    @Operation(summary = "Approve or reject a pending AI Agent proposal from the Web Client")
-    public OperationalProposalDto updateProposalStatus(
-            @PathVariable String proposalId,
-            @RequestParam ProposalStatus status
-    ) {
-        for (int i = 0; i < proposals.size(); i++) {
-            OperationalProposalDto existing = proposals.get(i);
-            if (existing.proposalId().equals(proposalId)) {
-                OperationalProposalDto updated = new OperationalProposalDto(
-                        existing.proposalId(),
-                        existing.proposalType(),
-                        status,
-                        existing.targetSource(),
-                        existing.targetRouteId(),
-                        existing.requestedWorkerCount(),
-                        existing.targetJobIds(),
-                        existing.title(),
-                        existing.reason(),
-                        existing.recommendedAction(),
-                        existing.createdByAgent(),
-                        existing.createdAt(),
-                        Instant.now()
-                );
-                proposals.set(i, updated);
-                return updated;
-            }
-        }
-        throw new IllegalArgumentException("Proposal not found: " + proposalId);
-    }
+    @PostMapping("/proposals/{proposalId}/approve") @Operation(summary = "Approve and submit scaling or replay to Worker Manager")
+    public OperationalProposalDto approve(@PathVariable String proposalId) { return updateProposalStatus(proposalId, ProposalStatus.APPROVED); }
+    @PostMapping("/proposals/{proposalId}/reject") @Operation(summary = "Reject a pending proposal")
+    public OperationalProposalDto reject(@PathVariable String proposalId) { return updateProposalStatus(proposalId, ProposalStatus.REJECTED); }
+    @GetMapping("/proposals/{proposalId}/execution") @Operation(summary = "Inspect action delivery attempts and errors")
+    public Map<String, Object> execution(@PathVariable String proposalId) { return execution.status(proposalId); }
 }
