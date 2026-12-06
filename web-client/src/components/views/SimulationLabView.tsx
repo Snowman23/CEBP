@@ -1,0 +1,525 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bot,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  Flame,
+  Minus,
+  Play,
+  Plus,
+  Send,
+  Skull,
+  Wrench,
+  Zap
+} from 'lucide-react';
+import type { BurstResponse, DataMode, WorkerClusterStatusDto } from '../../types/cebp';
+
+interface SimulationLabViewProps {
+  mode: DataMode;
+  cluster: WorkerClusterStatusDto | null;
+  lastBurst: BurstResponse | null;
+  onSimulateBurst: (eventCount: number, sydneyOnly: boolean) => Promise<void>;
+  onKillWorker: (workerId: string) => Promise<void>;
+  onScalePoolDirect: (target: number, reason: string) => Promise<void>;
+  onDevInjectRawEvents: (count: number) => Promise<void>;
+  onDevInjectJob: (routeId: string) => Promise<void>;
+  onRunInvestigation: () => Promise<void>;
+  onFetchClusterStatus: () => Promise<WorkerClusterStatusDto>;
+  busyAction: string | null;
+}
+
+const PRESET_BURST_SIZES = [50, 200, 500, 1000];
+
+export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
+  mode,
+  cluster,
+  lastBurst,
+  onSimulateBurst,
+  onKillWorker,
+  onScalePoolDirect,
+  onDevInjectRawEvents,
+  onDevInjectJob,
+  onRunInvestigation,
+  onFetchClusterStatus,
+  busyAction
+}) => {
+  const [eventCount, setEventCount] = useState<number>(200);
+  const [sydneyOnly, setSydneyOnly] = useState<boolean>(true);
+  const [showSampleJson, setShowSampleJson] = useState<boolean>(false);
+  const [directTarget, setDirectTarget] = useState<number>(4);
+  const [devRawCount, setDevRawCount] = useState<number>(40);
+  const [devRouteId, setDevRouteId] = useState<string>('T1');
+  const [scenarioRunning, setScenarioRunning] = useState<string | null>(null);
+  const [scenarioProgress, setScenarioProgress] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const activeWorkers = (cluster?.workers ?? []).filter(
+    (w) => w.status === 'ACTIVE' || w.status === 'BUSY'
+  );
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string>('');
+  const workerToKill =
+    activeWorkers.find((w) => w.workerId === selectedWorkerId)?.workerId ??
+    activeWorkers[0]?.workerId ??
+    '';
+
+  const isBusy = busyAction !== null || scenarioRunning !== null;
+
+  async function waitForWorkerDead(targetWorkerId: string, stepPrefix: string): Promise<void> {
+    if (mode === 'mock') return;
+    const baselineDead = cluster?.deadWorkersCount ?? 0;
+    const timeoutMs = 20_000;
+    const intervalMs = 1_500;
+    const startedAt = Date.now();
+
+    while (mountedRef.current) {
+      const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+      setScenarioProgress(
+        `${stepPrefix}: Waiting for 15s HeartbeatWatchdog (${targetWorkerId} -> DEAD, ${elapsedSec}s / 20s)...`
+      );
+      try {
+        const snapshot = await onFetchClusterStatus();
+        const killedNode = snapshot.workers.find((w) => w.workerId === targetWorkerId);
+        if (killedNode?.status === 'DEAD' || snapshot.deadWorkersCount > baselineDead) {
+          setScenarioProgress(`${stepPrefix}: Watchdog marked ${targetWorkerId} DEAD.`);
+          return;
+        }
+      } catch {
+        // continue polling until timeout
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        setScenarioProgress(`${stepPrefix}: 20s watchdog wait elapsed; continuing scenario.`);
+        return;
+      }
+      await new Promise((r) => window.setTimeout(r, intervalMs));
+    }
+  }
+
+  async function runRushHourScenario() {
+    setScenarioRunning('Rush Hour Spike');
+    setScenarioProgress('Step 1/1: Publishing 500 TfNSW Sydney events...');
+    try {
+      await onSimulateBurst(500, true);
+    } finally {
+      if (mountedRef.current) {
+        setScenarioRunning(null);
+        setScenarioProgress(null);
+      }
+    }
+  }
+
+  async function runCrashRecoveryScenario() {
+    setScenarioRunning('Worker Crash Recovery');
+    try {
+      setScenarioProgress('Step 1/3: Publishing 200 Sydney events...');
+      await onSimulateBurst(200, true);
+      if (workerToKill) {
+        setScenarioProgress(`Step 2/3: Killing ${workerToKill} on :8091...`);
+        await onKillWorker(workerToKill);
+        await waitForWorkerDead(workerToKill, 'Step 3/3');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setScenarioRunning(null);
+        setScenarioProgress(null);
+      }
+    }
+  }
+
+  async function runDlqAiScenario() {
+    setScenarioRunning('DLQ & AI Agent Recovery');
+    try {
+      setScenarioProgress('Step 1/3: Injecting 40 raw events into Worker Manager (:8082)...');
+      await onDevInjectRawEvents(40);
+      if (workerToKill) {
+        setScenarioProgress(`Step 2/3: Silencing ${workerToKill} (:8091)...`);
+        await onKillWorker(workerToKill);
+        await waitForWorkerDead(workerToKill, 'Step 2/3');
+      }
+      if (!mountedRef.current) return;
+      setScenarioProgress('Step 3/3: Invoking MCP AI Agent (:8084) for recovery proposals...');
+      await onRunInvestigation();
+    } finally {
+      if (mountedRef.current) {
+        setScenarioRunning(null);
+        setScenarioProgress(null);
+      }
+    }
+  }
+
+  return (
+    <>
+      {/* 1-Click Demo Scenarios */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <div className="card-title">
+              <Zap size={16} color="var(--citron-text)" /> 1-Click Demo Scenarios
+            </div>
+            <div className="card-desc">
+              Orchestrated Admin workflows to demonstrate Kafka bursts, watchdog failover, and MCP agent recovery.
+            </div>
+          </div>
+          <span className="badge badge-citron">ADMIN ONLY</span>
+        </div>
+
+        {scenarioProgress && (
+          <div
+            role="status"
+            style={{
+              marginBottom: 12,
+              padding: '9px 12px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--citron-dim)',
+              border: '1px solid var(--citron-border)',
+              color: 'var(--citron-text)',
+              fontSize: 12.5,
+              fontWeight: 600
+            }}
+            className="mono"
+          >
+            {scenarioProgress}
+          </div>
+        )}
+
+        <div className="grid-2" style={{ gap: 12 }}>
+          <div
+            style={{
+              background: 'var(--bg-inset)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 'var(--radius-md)',
+              padding: 13,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 10
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>1. Rush Hour Spike (500 Events)</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                Publishes 500 TfNSW Sydney events to <code className="mono">transit.events.raw</code> to build queue lag and trigger autoscaling.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={isBusy}
+              onClick={() => void runRushHourScenario()}
+            >
+              <Play size={13} /> {scenarioRunning === 'Rush Hour Spike' ? 'Running...' : 'Run Rush Hour Spike'}
+            </button>
+          </div>
+
+          <div
+            style={{
+              background: 'var(--bg-inset)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 'var(--radius-md)',
+              padding: 13,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 10
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>2. Worker Crash Recovery</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                Sends 200 Sydney events, waits 1s, then kills an active worker on <code className="mono">:8091</code> to trigger 15s watchdog &amp; retries.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              disabled={isBusy || !workerToKill}
+              onClick={() => void runCrashRecoveryScenario()}
+            >
+              <Skull size={13} /> {scenarioRunning === 'Worker Crash Recovery' ? 'Running...' : 'Run Crash Recovery'}
+            </button>
+          </div>
+
+          <div
+            style={{
+              background: 'var(--bg-inset)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 'var(--radius-md)',
+              padding: 13,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 10,
+              gridColumn: '1 / -1'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 3 }}>3. DLQ Fault + Autonomous AI Agent Recovery</div>
+                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  Injects raw events (:8082), silences a worker (:8091) to populate the DLQ, then invokes the MCP AI Agent (:8084) to propose scaling &amp; replay.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-moss btn-sm"
+                disabled={isBusy}
+                onClick={() => void runDlqAiScenario()}
+              >
+                <Bot size={13} /> {scenarioRunning === 'DLQ & AI Agent Recovery' ? 'Running...' : 'Run DLQ & AI Recovery'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Traffic Burst Generator */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <div className="card-title">
+              <Flame size={16} color="var(--citron-text)" /> Kafka Traffic Burst Generator (:8081)
+            </div>
+            <div className="card-desc">
+              Publishes canonical <code className="mono">NormalizedTransitEvent</code> batches to{' '}
+              <code className="mono">POST /api/v1/ingest/simulate-burst</code>.
+            </div>
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            padding: '10px 12px',
+            background: 'var(--bg-inset)',
+            border: '1px solid var(--border-subtle)',
+            borderRadius: 'var(--radius-md)'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="pill-row">
+              {PRESET_BURST_SIZES.map((size) => (
+                <button
+                  key={size}
+                  type="button"
+                  className={`pill-btn mono ${eventCount === size ? 'active' : ''}`}
+                  onClick={() => setEventCount(size)}
+                >
+                  {size}
+                </button>
+              ))}
+            </div>
+            <input
+              type="number"
+              min={1}
+              max={5000}
+              className="input mono"
+              style={{ width: 84 }}
+              value={eventCount}
+              onChange={(e) => setEventCount(Math.max(1, Number(e.target.value) || 1))}
+              aria-label="Custom burst event count"
+            />
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div className="segmented-control">
+              <button
+                type="button"
+                className={`segmented-btn ${sydneyOnly ? 'active-live' : ''}`}
+                onClick={() => setSydneyOnly(true)}
+              >
+                Sydney Only
+              </button>
+              <button
+                type="button"
+                className={`segmented-btn ${!sydneyOnly ? 'active-mock' : ''}`}
+                onClick={() => setSydneyOnly(false)}
+              >
+                Multi-City
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={isBusy}
+              onClick={() => void onSimulateBurst(eventCount, sydneyOnly)}
+            >
+              <Send size={14} /> Send Burst
+            </button>
+          </div>
+        </div>
+
+        {lastBurst && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="badge badge-moss">{lastBurst.status}</span>
+                <span className="mono" style={{ fontSize: 12.5 }}>
+                  Published <strong>{lastBurst.publishedToKafka}</strong> / {lastBurst.requestedCount} to{' '}
+                  <span style={{ color: 'var(--text-muted)' }}>{lastBurst.topic}</span>
+                </span>
+              </div>
+              {lastBurst.sampleEvent && (
+                <button type="button" className="btn btn-sm" onClick={() => setShowSampleJson((v) => !v)}>
+                  {showSampleJson ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  {showSampleJson ? 'Hide Sample JSON' : 'Show Sample JSON'}
+                </button>
+              )}
+            </div>
+            {showSampleJson && lastBurst.sampleEvent && (
+              <pre className="json-box" style={{ marginTop: 8 }}>
+                {JSON.stringify(lastBurst.sampleEvent, null, 2)}
+              </pre>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Chaos & Direct Pool Bypass + Low-Level Dev Injectors */}
+      <section className="grid-2">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <div className="card-title">
+                <Skull size={16} color="var(--terracotta-text)" /> Chaos &amp; Direct Pool Controls (:8091)
+              </div>
+              <div className="card-desc">Bypass Worker Manager autoscaler or crash an active virtual worker</div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <select
+                className="select mono"
+                style={{ flex: 1, minWidth: 150 }}
+                value={workerToKill}
+                onChange={(e) => setSelectedWorkerId(e.target.value)}
+                disabled={activeWorkers.length === 0}
+                aria-label="Select worker to kill"
+              >
+                {activeWorkers.length === 0 ? (
+                  <option value="">No active workers</option>
+                ) : (
+                  activeWorkers.map((w) => (
+                    <option key={w.workerId} value={w.workerId}>
+                      {w.workerId} ({w.status})
+                    </option>
+                  ))
+                )}
+              </select>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={isBusy || !workerToKill}
+                onClick={() => void onKillWorker(workerToKill)}
+              >
+                <Skull size={13} /> Kill Worker
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 600 }}>Direct Pool:</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setDirectTarget((v) => Math.max(1, v - 1))}
+                  aria-label="Decrease direct pool target"
+                >
+                  <Minus size={12} />
+                </button>
+                <span className="mono" style={{ minWidth: 24, textAlign: 'center', fontWeight: 700, color: 'var(--citron-text)' }}>
+                  {directTarget}
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setDirectTarget((v) => Math.min(8, v + 1))}
+                  aria-label="Increase direct pool target"
+                >
+                  <Plus size={12} />
+                </button>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={isBusy}
+                onClick={() => void onScalePoolDirect(directTarget, 'Admin direct pool bypass scale')}
+              >
+                <Cpu size={13} /> Direct Scale (:8091)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <div className="card-title">
+                <Wrench size={16} color="var(--lichen)" /> Low-Level Dev Injectors (:8082 / :8091)
+              </div>
+              <div className="card-desc">Inject synthetic raw batches or standalone analytical jobs</div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>:8082 Raw Batch:</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  className="input mono"
+                  style={{ width: 84 }}
+                  value={devRawCount}
+                  onChange={(e) => setDevRawCount(Math.max(1, Number(e.target.value) || 1))}
+                />
+                <button
+                  type="button"
+                  className="btn btn-moss btn-sm"
+                  disabled={isBusy}
+                  onClick={() => void onDevInjectRawEvents(devRawCount)}
+                >
+                  Inject Raw Events
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>:8091 Direct Job:</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  type="text"
+                  className="input mono"
+                  style={{ width: 84 }}
+                  value={devRouteId}
+                  onChange={(e) => setDevRouteId(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-moss btn-sm"
+                  disabled={isBusy}
+                  onClick={() => void onDevInjectJob(devRouteId)}
+                >
+                  Run Test Job
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+};

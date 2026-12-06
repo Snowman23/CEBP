@@ -4,9 +4,11 @@ import type {
   BurstResponse,
   ClusterMetricSample,
   FailedJobDto,
+  IngestStatusDto,
   McpJsonRpcResponse,
   McpToolDefinition,
   OperationalProposalDto,
+  ProposalExecutionDto,
   ProposalStatus,
   RouteAnalyticsSummaryDto,
   SourceStatusDto,
@@ -147,6 +149,7 @@ class MockSimulationEngine {
   private agentRuns: AgentInvestigationRun[];
   private metricHistory: ClusterMetricSample[];
   private totalBatchesAnalyzed = 48;
+  private hslRateLimit = 50;
   private sseListeners = new Set<(route: RouteAnalyticsSummaryDto) => void>();
 
   constructor() {
@@ -176,7 +179,8 @@ class MockSimulationEngine {
         mode: 'LIVE_KEYLESS_MQTT',
         ingestedEventsCount: 2415,
         lastEventAt: secondsAgoIso(1),
-        endpointSummary: 'mqtt://mqtt.hsl.fi:1883 (/hfp/v2/journey/ongoing/vp/#)'
+        endpointSummary: 'mqtt://mqtt.hsl.fi:1883 (/hfp/v2/journey/ongoing/vp/#)',
+        rateLimitPerSecond: this.hslRateLimit
       },
       {
         source: 'MTA',
@@ -560,7 +564,12 @@ class MockSimulationEngine {
 
     for (const src of this.sources) {
       if (src.enabled) {
-        const inc = src.source === 'HSL' ? 9 : src.source === 'TFNSW' ? 6 : 3;
+        const inc =
+          src.source === 'HSL'
+            ? Math.max(3, Math.round(this.hslRateLimit / 5))
+            : src.source === 'TFNSW'
+              ? 6
+              : 3;
         src.ingestedEventsCount += inc;
         src.lastEventAt = now;
       }
@@ -636,14 +645,48 @@ class MockSimulationEngine {
     return this.sources.map((s) => ({ ...s }));
   }
 
-  toggleSource(source: TransitSource): SourceStatusDto {
+  toggleSource(
+    source: TransitSource,
+    options?: { enabled?: boolean; rateLimit?: number }
+  ): SourceStatusDto {
     const found = this.sources.find((s) => s.source === source);
     if (found) {
-      found.enabled = !found.enabled;
+      found.enabled = options?.enabled !== undefined ? options.enabled : !found.enabled;
+      if (source === 'HSL' && options?.rateLimit !== undefined && Number.isFinite(options.rateLimit)) {
+        this.hslRateLimit = Math.max(1, Math.min(500, Math.round(options.rateLimit)));
+        found.rateLimitPerSecond = this.hslRateLimit;
+      }
       found.lastEventAt = new Date().toISOString();
       return { ...found };
     }
     return this.sources[0];
+  }
+
+  getIngestStatus(): IngestStatusDto {
+    const totalIngested = this.sources.reduce((sum, s) => sum + s.ingestedEventsCount, 0);
+    return {
+      stored: totalIngested,
+      published: totalIngested,
+      pending: 0,
+      hslRateLimit: this.hslRateLimit
+    };
+  }
+
+  getProposalExecution(proposalId: string): ProposalExecutionDto | null {
+    const target = this.proposals.find((p) => p.proposalId === proposalId);
+    if (!target || (target.status !== 'APPROVED' && target.status !== 'EXECUTED')) {
+      return null;
+    }
+    return {
+      proposalId: target.proposalId,
+      status: target.status,
+      attempts: 1,
+      maxAttempts: 3,
+      nextAttemptAt: null,
+      lastError: null,
+      executedAt: target.resolvedAt,
+      updatedAt: target.resolvedAt
+    };
   }
 
   simulateBurst(eventCount: number, sydneyOnly: boolean): BurstResponse {
@@ -1060,7 +1103,7 @@ class MockSimulationEngine {
         id,
         result: {
           protocolVersion: '2024-11-05',
-          serverInfo: { name: 'cebp-transit-mcp-server (mock)', version: '0.2.0' },
+          serverInfo: { name: 'transitops-mcp-server (mock)', version: '0.2.0' },
           capabilities: { tools: {} }
         }
       };

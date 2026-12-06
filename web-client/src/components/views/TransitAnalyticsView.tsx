@@ -14,7 +14,6 @@ import {
   healthBadgeClass,
   severityBadgeClass
 } from '../../utils/formatters';
-import { PunctualityRing, SourceDelayBarChart } from '../charts/TelemetryCharts';
 
 interface TransitAnalyticsViewProps {
   overview: TransitOverviewDto | null;
@@ -25,11 +24,19 @@ interface TransitAnalyticsViewProps {
   lastSseRoute: string | null;
   ssePaused: boolean;
   onToggleSsePaused: () => void;
-  onInvestigateAnomaly: () => Promise<void>;
+  onAskAiForAnomaly: (anomaly: TransitAnomalyDto) => void;
   busyAction: string | null;
 }
 
-type SortKey = 'averageDelaySeconds' | 'p95DelaySeconds' | 'onTimePercentage' | 'analyzedEventsCount' | 'bunchedVehiclesCount';
+type SortKey = 'averageDelaySeconds' | 'p95DelaySeconds' | 'onTimePercentage';
+
+const CITY_FILTERS: Array<{ id: TransitSource | 'ALL'; label: string }> = [
+  { id: 'ALL', label: 'All Cities' },
+  { id: 'TFNSW', label: 'Sydney · TfNSW' },
+  { id: 'TFL', label: 'London · TfL' },
+  { id: 'HSL', label: 'Helsinki · HSL' },
+  { id: 'MTA', label: 'New York · MTA' }
+];
 
 export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
   overview,
@@ -40,7 +47,7 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
   lastSseRoute,
   ssePaused,
   onToggleSsePaused,
-  onInvestigateAnomaly,
+  onAskAiForAnomaly,
   busyAction
 }) => {
   const [sourceFilter, setSourceFilter] = useState<TransitSource | 'ALL'>('ALL');
@@ -83,15 +90,7 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
     }
   }
 
-  const sseLabel =
-    sseStatus === 'connected'
-      ? 'LIVE SSE (:8083)'
-      : sseStatus === 'simulated'
-        ? 'SIMULATED SSE'
-        : sseStatus === 'paused'
-          ? 'STREAM PAUSED'
-          : 'SSE RECONNECTING';
-
+  const avgBySource = overview?.averageDelayBySource ?? {};
   const sseBadgeClass =
     sseStatus === 'connected'
       ? 'badge badge-moss'
@@ -103,11 +102,50 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
 
   return (
     <>
-      {/* Live SSE Stream Ribbon */}
-      <div
-        className="card-elevated"
+      {/* 4 Singular KPI Cards */}
+      <section className="kpi-grid">
+        <div className="kpi-card">
+          <div className="kpi-label">On-Time SLA</div>
+          <div className="kpi-value" style={{ color: 'var(--moss-text)' }}>
+            {(overview?.globalOnTimePercentage ?? 0).toFixed(1)}%
+          </div>
+          <div className="kpi-sub">
+            <span className="mono">{overview?.activeRoutesTracked ?? routes.length}</span> active routes tracked
+          </div>
+        </div>
+
+        <div className="kpi-card citron">
+          <div className="kpi-label">Global Avg Delay</div>
+          <div className="kpi-value" style={{ color: 'var(--citron-text)' }}>
+            {(overview?.globalAverageDelaySeconds ?? 0).toFixed(1)}s
+          </div>
+          <div className="kpi-sub">Target threshold &le; 180s</div>
+        </div>
+
+        <div className="kpi-card chartreuse">
+          <div className="kpi-label">Events Analyzed</div>
+          <div className="kpi-value">{formatNumber(overview?.totalEventsAnalyzed ?? 0)}</div>
+          <div className="kpi-sub">
+            Across <span className="mono">{formatNumber(overview?.totalBatchesAnalyzed ?? 0)}</span> batches
+          </div>
+        </div>
+
+        <div className="kpi-card ochre">
+          <div className="kpi-label">High / Crit Alerts</div>
+          <div className="kpi-value" style={{ color: (overview?.activeHighSeverityAnomalies ?? 0) > 0 ? 'var(--ochre-text)' : 'var(--text-primary)' }}>
+            {overview?.activeHighSeverityAnomalies ?? 0}
+          </div>
+          <div className="kpi-sub">
+            <span className="mono">{anomalies.length}</span> total active anomalies
+          </div>
+        </div>
+      </section>
+
+      {/* Single City Delay Filter Bar + Compact Live SSE Pill */}
+      <section
+        className="card"
         style={{
-          padding: '11px 16px',
+          padding: '12px 16px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -115,103 +153,60 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
           flexWrap: 'wrap'
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div className="pill-row">
+          {CITY_FILTERS.map((city) => {
+            const delay = city.id !== 'ALL' ? avgBySource[city.id] : undefined;
+            const active = sourceFilter === city.id;
+            return (
+              <button
+                key={city.id}
+                type="button"
+                className={`pill-btn ${active ? 'active' : ''}`}
+                onClick={() => setSourceFilter(city.id)}
+              >
+                <span>{city.label}</span>
+                {delay !== undefined && (
+                  <span
+                    className="mono"
+                    style={{
+                      fontSize: 11,
+                      color: delay > 300 ? 'var(--terracotta-text)' : delay > 150 ? 'var(--citron-text)' : 'var(--moss-text)'
+                    }}
+                  >
+                    {delay.toFixed(0)}s
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span className={sseBadgeClass}>
-            <Radio size={12} /> {sseLabel}
-          </span>
-          <span className="mono" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-            Stream frames received: <strong style={{ color: 'var(--text-primary)' }}>{sseEventCount}</strong>
+            <Radio size={11} />
+            {sseStatus === 'connected' ? 'LIVE SSE' : sseStatus === 'simulated' ? 'SIM SSE' : sseStatus === 'paused' ? 'PAUSED' : 'SSE ERR'}
+            <span className="mono">({sseEventCount})</span>
           </span>
           {lastSseRoute && (
-            <span className="mono" style={{ fontSize: 12, color: 'var(--chartreuse)' }}>
-              Latest update: {lastSseRoute}
+            <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              {lastSseRoute}
             </span>
           )}
-        </div>
-        <button type="button" className="btn btn-sm" onClick={onToggleSsePaused}>
-          {ssePaused ? <Play size={13} /> : <Pause size={13} />}
-          {ssePaused ? 'Resume Stream' : 'Pause Stream'}
-        </button>
-      </div>
-
-      {/* Overview Row */}
-      <section className="grid-aside">
-        <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 20, flexWrap: 'wrap' }}>
-          <PunctualityRing percentage={overview?.globalOnTimePercentage ?? 0} />
-          <div style={{ flex: 1, minWidth: 220, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-            <div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Analyzed Events</div>
-              <div className="mono" style={{ fontSize: 22, fontWeight: 600 }}>
-                {formatNumber(overview?.totalEventsAnalyzed ?? 0)}
-              </div>
-            </div>
-            <div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Tracked Routes</div>
-              <div className="mono" style={{ fontSize: 22, fontWeight: 600 }}>
-                {overview?.activeRoutesTracked ?? routes.length}
-              </div>
-            </div>
-            <div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Global Avg Delay</div>
-              <div className="mono" style={{ fontSize: 22, fontWeight: 600, color: 'var(--citron-bright)' }}>
-                {(overview?.globalAverageDelaySeconds ?? 0).toFixed(1)}s
-              </div>
-            </div>
-            <div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }}>High / Crit Alerts</div>
-              <div className="mono" style={{ fontSize: 22, fontWeight: 600, color: 'var(--ochre)' }}>
-                {overview?.activeHighSeverityAnomalies ?? 0}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="card">
-          <div className="card-header" style={{ marginBottom: 10 }}>
-            <div>
-              <div className="card-title">City Delay Comparison</div>
-              <div className="card-desc">Click any source bar to filter route &amp; anomaly tables</div>
-            </div>
-            {sourceFilter !== 'ALL' && (
-              <button type="button" className="btn btn-sm" onClick={() => setSourceFilter('ALL')}>
-                Reset Filter
-              </button>
-            )}
-          </div>
-          <SourceDelayBarChart
-            averageDelayBySource={overview?.averageDelayBySource ?? {}}
-            selectedSource={sourceFilter}
-            onSelectSource={(src) => setSourceFilter((prev) => (prev === src ? 'ALL' : src))}
-          />
+          <button type="button" className="btn btn-sm" onClick={onToggleSsePaused}>
+            {ssePaused ? <Play size={12} /> : <Pause size={12} />}
+            {ssePaused ? 'Resume' : 'Pause'}
+          </button>
         </div>
       </section>
 
       {/* Route Performance Leaderboard */}
       <section className="card">
         <div className="card-header">
-          <div>
-            <div className="card-title">
-              <Activity size={16} color="var(--citron)" /> Route Punctuality &amp; Delay Leaderboard
-            </div>
-            <div className="card-desc">
-              Aggregated Kafka projections per route (Delay, Headway Bunching, and Speed Anomaly counters)
-            </div>
+          <div className="card-title">
+            <Activity size={16} color="var(--citron-text)" /> Route Performance
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <div className="pill-row">
-              {(['ALL', 'TFNSW', 'TFL', 'HSL', 'MTA'] as const).map((src) => (
-                <button
-                  key={src}
-                  type="button"
-                  className={`pill-btn ${sourceFilter === src ? 'active' : ''}`}
-                  onClick={() => setSourceFilter(src)}
-                >
-                  {src}
-                </button>
-              ))}
-            </div>
-
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <select
               className="select"
               value={modeFilter}
@@ -250,24 +245,14 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
                 <th>Route</th>
                 <th>Source</th>
                 <th>Mode</th>
-                <th className="sortable" onClick={() => handleSort('analyzedEventsCount')}>
-                  Events <ArrowDownUp size={11} />
-                </th>
                 <th className="sortable" onClick={() => handleSort('averageDelaySeconds')}>
-                  Avg Delay <ArrowDownUp size={11} />
-                </th>
-                <th className="sortable" onClick={() => handleSort('p95DelaySeconds')}>
-                  P95 / Max <ArrowDownUp size={11} />
+                  Avg / P95 Delay <ArrowDownUp size={11} />
                 </th>
                 <th className="sortable" onClick={() => handleSort('onTimePercentage')}>
                   On-Time % <ArrowDownUp size={11} />
                 </th>
-                <th className="sortable" onClick={() => handleSort('bunchedVehiclesCount')}>
-                  Bunching <ArrowDownUp size={11} />
-                </th>
-                <th>Speed Anom.</th>
-                <th>Avg Speed</th>
-                <th>Health</th>
+                <th>Bunching / Speed</th>
+                <th>Status</th>
               </tr>
             </thead>
             <tbody>
@@ -279,6 +264,13 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
                     : r.averageDelaySeconds > 150
                       ? 'var(--citron)'
                       : 'var(--moss)';
+                const textColor =
+                  r.averageDelaySeconds > 300
+                    ? 'var(--terracotta-text)'
+                    : r.averageDelaySeconds > 150
+                      ? 'var(--citron-text)'
+                      : 'var(--moss-text)';
+
                 return (
                   <tr key={`${r.source}:${r.routeId}`}>
                     <td>
@@ -290,7 +282,7 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
                             borderRadius: 5,
                             background: 'var(--citron-dim)',
                             border: '1px solid var(--citron-border)',
-                            color: 'var(--citron-bright)',
+                            color: 'var(--citron-text)',
                             fontWeight: 700,
                             fontSize: 12
                           }}
@@ -298,36 +290,41 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
                           {r.routeId}
                         </span>
                         <span style={{ fontWeight: 500 }}>{r.routeName}</span>
+                        <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          ({formatNumber(r.analyzedEventsCount)} evts)
+                        </span>
                       </div>
                     </td>
                     <td>
                       <span className="badge">{r.source}</span>
                     </td>
-                    <td className="mono" style={{ fontSize: 11.5 }}>
+                    <td className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                       {r.transportMode}
                     </td>
-                    <td className="mono">{formatNumber(r.analyzedEventsCount)}</td>
-                    <td style={{ minWidth: 130 }}>
-                      <div className="mono" style={{ fontWeight: 600, color: barColor, marginBottom: 4 }}>
-                        {r.averageDelaySeconds.toFixed(1)}s
+                    <td style={{ minWidth: 165 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+                        <span className="mono" style={{ fontWeight: 700, color: textColor }}>
+                          {r.averageDelaySeconds.toFixed(1)}s
+                        </span>
+                        <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                          p95 {r.p95DelaySeconds.toFixed(0)}s · max {r.maxDelaySeconds.toFixed(0)}s
+                        </span>
                       </div>
                       <div className="meter-track">
                         <div className="meter-fill" style={{ width: `${delayPct}%`, background: barColor }} />
                       </div>
                     </td>
-                    <td className="mono" style={{ fontSize: 12 }}>
-                      {r.p95DelaySeconds.toFixed(0)}s / {r.maxDelaySeconds.toFixed(0)}s
-                    </td>
                     <td className="mono" style={{ fontWeight: 600 }}>
                       {r.onTimePercentage.toFixed(1)}%
                     </td>
-                    <td className="mono" style={{ color: r.bunchedVehiclesCount > 0 ? 'var(--citron-bright)' : 'var(--text-muted)' }}>
-                      {r.bunchedVehiclesCount}
+                    <td className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      <span>{r.bunchedVehiclesCount} bunched</span>
+                      <span> · </span>
+                      <span style={{ color: r.speedAnomaliesCount > 0 ? 'var(--ochre-text)' : undefined }}>
+                        {r.speedAnomaliesCount} speed anom
+                      </span>
+                      <span> · {r.averageSpeedMps.toFixed(1)} m/s</span>
                     </td>
-                    <td className="mono" style={{ color: r.speedAnomaliesCount > 0 ? 'var(--ochre)' : 'var(--text-muted)' }}>
-                      {r.speedAnomaliesCount}
-                    </td>
-                    <td className="mono">{r.averageSpeedMps.toFixed(1)} m/s</td>
                     <td>
                       <span className={healthBadgeClass(r.healthStatus)}>{r.healthStatus}</span>
                     </td>
@@ -336,7 +333,7 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
               })}
               {filteredRoutes.length === 0 && (
                 <tr>
-                  <td colSpan={11} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+                  <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
                     No routes match the current filter criteria.
                   </td>
                 </tr>
@@ -346,15 +343,10 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
         </div>
       </section>
 
-      {/* Detected Transit Anomalies Feed */}
+      {/* Detected Anomalies */}
       <section className="card">
         <div className="card-header">
-          <div>
-            <div className="card-title">Detected Transit Anomalies</div>
-            <div className="card-desc">
-              Severe delays, headway bunching, and stalled vehicle telemetry emitted by Analysis Workers
-            </div>
-          </div>
+          <div className="card-title">Detected Anomalies</div>
 
           <div className="pill-row">
             {(['ALL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const).map((sev) => (
@@ -378,22 +370,22 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
                 background: 'var(--bg-inset)',
                 border: '1px solid var(--border-subtle)',
                 borderRadius: 'var(--radius-md)',
-                padding: 14,
+                padding: 13,
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
-                gap: 10
+                gap: 8
               }}
             >
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <span className={severityBadgeClass(anom.severity)}>{anom.severity}</span>
                     <span className="badge">{anom.source}</span>
-                    <span className="mono" style={{ fontWeight: 700, color: 'var(--citron-bright)' }}>
+                    <span className="mono" style={{ fontWeight: 700, color: 'var(--citron-text)' }}>
                       {anom.routeId}
                     </span>
-                    <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                       {anom.anomalyType}
                     </span>
                   </div>
@@ -402,9 +394,9 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
                   </span>
                 </div>
 
-                <div style={{ fontSize: 13.5, fontWeight: 500, marginBottom: 5 }}>{anom.description}</div>
+                <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 4 }}>{anom.description}</div>
                 <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  Vehicle: {anom.vehicleId} · Stop: {anom.stopName} · Metric: {anom.metricValue}
+                  {anom.vehicleId} · {anom.stopName}
                 </div>
               </div>
 
@@ -413,16 +405,17 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
                   type="button"
                   className="btn btn-moss btn-sm"
                   disabled={busyAction !== null}
-                  onClick={() => void onInvestigateAnomaly()}
+                  title="Open MCP Playground pre-filled for this route"
+                  onClick={() => onAskAiForAnomaly(anom)}
                 >
-                  <Bot size={13} /> Investigate via AI Agent
+                  <Bot size={13} /> Ask AI Agent
                 </button>
               </div>
             </div>
           ))}
           {filteredAnomalies.length === 0 && (
             <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-              No transit anomalies match the selected source/severity filters.
+              No transit anomalies match the selected filters.
             </div>
           )}
         </div>

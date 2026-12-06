@@ -1,112 +1,167 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, RefreshCw, Server, Sparkles, X } from 'lucide-react';
 import { createCebpClient, probeAllServices } from './api/cebpClient';
+import { SERVICE_METADATA } from './api/config';
 import { mockEngine } from './api/mockEngine';
+import { clearSession, isAdmin as isAdminRole, loadSession } from './auth/authService';
+import { LoginView } from './components/auth/LoginView';
+import { OfficialBanner } from './components/layout/OfficialBanner';
 import { SidebarNav } from './components/layout/SidebarNav';
 import { TopCommandBar } from './components/layout/TopCommandBar';
 import { AiAgentMcpView } from './components/views/AiAgentMcpView';
-import { CommandOverviewView } from './components/views/CommandOverviewView';
 import { IngestionSourcesView } from './components/views/IngestionSourcesView';
+import { SimulationLabView } from './components/views/SimulationLabView';
 import { TransitAnalyticsView } from './components/views/TransitAnalyticsView';
 import { WorkerClusterView } from './components/views/WorkerClusterView';
 import type {
-  ActivityLogItem,
   AgentInvestigationRun,
+  AuthSession,
   BurstResponse,
   ClusterMetricSample,
   DataMode,
   FailedJobDto,
+  IngestStatusDto,
   McpJsonRpcResponse,
+  McpPrefillRequest,
   NavView,
   OperationalProposalDto,
   ProposalStatus,
   RouteAnalyticsSummaryDto,
   ServiceHealthMap,
+  ServiceKey,
   SourceStatusDto,
+  ThemeMode,
   ToastNotice,
   TransitAnomalyDto,
   TransitOverviewDto,
   TransitSource,
-  WorkerClusterStatusDto,
-  WorkerPoolSnapshot
+  WorkerClusterStatusDto
 } from './types/cebp';
 
-const INITIAL_HEALTH: ServiceHealthMap = {
-  core: { key: 'core', label: 'Core SSOT', port: 8081, status: 'mock', latencyMs: 4 },
-  workerManager: { key: 'workerManager', label: 'Worker Mgr', port: 8082, status: 'mock', latencyMs: 3 },
-  results: { key: 'results', label: 'Results', port: 8083, status: 'mock', latencyMs: 5 },
-  mcpAgent: { key: 'mcpAgent', label: 'MCP / AI', port: 8084, status: 'mock', latencyMs: 6 },
-  workerPool: { key: 'workerPool', label: 'Workers', port: 8091, status: 'mock', latencyMs: 2 }
-};
+function getInitialDataMode(): DataMode {
+  return import.meta.env.VITE_DEFAULT_DATA_MODE === 'mock' ? 'mock' : 'live';
+}
+
+function buildInitialHealth(mode: DataMode): ServiceHealthMap {
+  const status = mode === 'mock' ? 'mock' : 'offline';
+  return {
+    core: { key: 'core', label: 'Core SSOT', port: 8081, status, latencyMs: mode === 'mock' ? 4 : null },
+    workerManager: {
+      key: 'workerManager',
+      label: 'Worker Mgr',
+      port: 8082,
+      status,
+      latencyMs: mode === 'mock' ? 3 : null
+    },
+    results: { key: 'results', label: 'Results', port: 8083, status, latencyMs: mode === 'mock' ? 5 : null },
+    mcpAgent: { key: 'mcpAgent', label: 'MCP / AI', port: 8084, status, latencyMs: mode === 'mock' ? 6 : null },
+    workerPool: { key: 'workerPool', label: 'Workers', port: 8091, status, latencyMs: mode === 'mock' ? 2 : null }
+  };
+}
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem('transitops-theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage access issues
+  }
+  return 'dark';
+}
+
+function extractErrorSummary(reason: unknown): string {
+  const raw = reason instanceof Error ? reason.message : String(reason);
+  return raw.length > 110 ? `${raw.slice(0, 107)}...` : raw;
+}
 
 export default function App() {
-  const [activeView, setActiveView] = useState<NavView>('overview');
-  const [mode, setMode] = useState<DataMode>('mock');
+  const initialMode = useMemo(() => getInitialDataMode(), []);
+  const [session, setSession] = useState<AuthSession | null>(() => loadSession());
+  const [activeView, setActiveView] = useState<NavView>('analytics');
+  const [mode, setMode] = useState<DataMode>(initialMode);
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [pollIntervalMs, setPollIntervalMs] = useState<number>(5000);
   const [ssePaused, setSsePaused] = useState<boolean>(false);
 
   const [sources, setSources] = useState<SourceStatusDto[]>([]);
+  const [ingestStatus, setIngestStatus] = useState<IngestStatusDto | null>(null);
   const [cluster, setCluster] = useState<WorkerClusterStatusDto | null>(null);
-  const [workerPool, setWorkerPool] = useState<WorkerPoolSnapshot | null>(null);
   const [failedJobs, setFailedJobs] = useState<FailedJobDto[]>([]);
   const [overview, setOverview] = useState<TransitOverviewDto | null>(null);
   const [routes, setRoutes] = useState<RouteAnalyticsSummaryDto[]>([]);
   const [anomalies, setAnomalies] = useState<TransitAnomalyDto[]>([]);
   const [proposals, setProposals] = useState<OperationalProposalDto[]>([]);
   const [agentRuns, setAgentRuns] = useState<AgentInvestigationRun[]>([]);
-  const [metricHistory, setMetricHistory] = useState<ClusterMetricSample[]>(() => mockEngine.getMetricHistory());
+  const [metricHistory, setMetricHistory] = useState<ClusterMetricSample[]>(() =>
+    initialMode === 'mock' ? mockEngine.getMetricHistory() : []
+  );
 
   const [lastBurst, setLastBurst] = useState<BurstResponse | null>(null);
-  const [serviceHealth, setServiceHealth] = useState<ServiceHealthMap>(INITIAL_HEALTH);
+  const [serviceHealth, setServiceHealth] = useState<ServiceHealthMap>(() => buildInitialHealth(initialMode));
+  const [liveServiceErrors, setLiveServiceErrors] = useState<Partial<Record<ServiceKey, string>>>({});
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  const [sseStatus, setSseStatus] = useState<'connected' | 'simulated' | 'paused' | 'error'>('simulated');
+  const [reloginNotice, setReloginNotice] = useState<string | null>(null);
+  const [reauthPrompt, setReauthPrompt] = useState<string | null>(null);
+  const [mcpPrefill, setMcpPrefill] = useState<McpPrefillRequest | null>(null);
+
+  const [sseStatus, setSseStatus] = useState<'connected' | 'simulated' | 'paused' | 'error'>(
+    initialMode === 'mock' ? 'simulated' : 'paused'
+  );
   const [sseEventCount, setSseEventCount] = useState<number>(0);
   const [lastSseRoute, setLastSseRoute] = useState<string | null>(null);
-
-  const [activityLog, setActivityLog] = useState<ActivityLogItem[]>([
-    {
-      id: 'init-1',
-      timestamp: new Date().toISOString(),
-      component: 'Control Room',
-      message: 'Initialized CEBP TransitOps dashboard in Mock Simulation mode. Switch to Live Cluster anytime.',
-      tone: 'moss'
-    }
-  ]);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
-  const client = useMemo(() => createCebpClient(mode), [mode]);
+  const unauthorizedHandledRef = useRef(false);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      window.localStorage.setItem('transitops-theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   const pushToast = useCallback((title: string, tone: ToastNotice['tone'], detail?: string) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-3), { id, title, detail, tone }]);
+    setToasts((prev) => [...prev.slice(-2), { id, title, detail, tone }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    }, 4000);
   }, []);
 
-  const appendActivity = useCallback((component: string, message: string, tone: ActivityLogItem['tone']) => {
-    setActivityLog((prev) => [
-      {
-        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        timestamp: new Date().toISOString(),
-        component,
-        message,
-        tone
-      },
-      ...prev.slice(0, 29)
-    ]);
-  }, []);
+  const handleUnauthorized = useCallback(() => {
+    if (unauthorizedHandledRef.current) return;
+    unauthorizedHandledRef.current = true;
+    clearSession();
+    setSession(null);
+    setActiveView('analytics');
+    setReauthPrompt(null);
+    setReloginNotice('Your backend session expired or was rejected (401 Unauthorized). Please sign in again.');
+    pushToast('Session Expired (401)', 'terracotta', 'Please re-authenticate against Core (:8081).');
+  }, [pushToast]);
+
+  const client = useMemo(
+    () => createCebpClient(mode, { onUnauthorized: handleUnauthorized }),
+    [mode, handleUnauthorized]
+  );
+
+  useEffect(() => {
+    return () => {
+      client.closeMcpSession();
+    };
+  }, [client]);
 
   const refreshAll = useCallback(async () => {
     setIsRefreshing(true);
     try {
       const [
         srcRes,
+        ingestRes,
         clusterRes,
-        poolRes,
         failedRes,
         overviewRes,
         routesRes,
@@ -116,8 +171,8 @@ export default function App() {
         healthRes
       ] = await Promise.allSettled([
         client.getSources(),
+        client.getIngestStatus(),
         client.getClusterStatus(),
-        client.getWorkerPool(),
         client.getFailedJobs(),
         client.getOverview(),
         client.getRoutes(),
@@ -128,6 +183,7 @@ export default function App() {
       ]);
 
       if (srcRes.status === 'fulfilled') setSources(srcRes.value);
+      if (ingestRes.status === 'fulfilled') setIngestStatus(ingestRes.value);
       if (clusterRes.status === 'fulfilled') {
         const nextCluster = clusterRes.value;
         setCluster(nextCluster);
@@ -148,7 +204,6 @@ export default function App() {
           ]);
         }
       }
-      if (poolRes.status === 'fulfilled') setWorkerPool(poolRes.value);
       if (failedRes.status === 'fulfilled') setFailedJobs(failedRes.value);
       if (overviewRes.status === 'fulfilled') setOverview(overviewRes.value);
       if (routesRes.status === 'fulfilled') setRoutes(routesRes.value);
@@ -157,37 +212,82 @@ export default function App() {
       if (runsRes.status === 'fulfilled') setAgentRuns(runsRes.value);
       if (healthRes.status === 'fulfilled') setServiceHealth(healthRes.value);
 
+      if (mode === 'live') {
+        const nextErrors: Partial<Record<ServiceKey, string>> = {};
+        if (srcRes.status === 'rejected') nextErrors.core = extractErrorSummary(srcRes.reason);
+        else if (proposalsRes.status === 'rejected') nextErrors.core = extractErrorSummary(proposalsRes.reason);
+
+        if (clusterRes.status === 'rejected') nextErrors.workerManager = extractErrorSummary(clusterRes.reason);
+        else if (failedRes.status === 'rejected') nextErrors.workerManager = extractErrorSummary(failedRes.reason);
+
+        if (overviewRes.status === 'rejected') nextErrors.results = extractErrorSummary(overviewRes.reason);
+        else if (routesRes.status === 'rejected') nextErrors.results = extractErrorSummary(routesRes.reason);
+        else if (anomaliesRes.status === 'rejected') nextErrors.results = extractErrorSummary(anomaliesRes.reason);
+
+        if (runsRes.status === 'rejected') nextErrors.mcpAgent = extractErrorSummary(runsRes.reason);
+
+        if (healthRes.status === 'fulfilled' && healthRes.value.workerPool.status === 'offline') {
+          nextErrors.workerPool = 'Worker Pool probe unreachable on :8091';
+        }
+        setLiveServiceErrors(nextErrors);
+      } else {
+        setLiveServiceErrors({});
+      }
+
       setLastUpdatedAt(new Date().toISOString());
     } finally {
       setIsRefreshing(false);
     }
   }, [client, mode]);
 
-  // Initial load and polling timer
   useEffect(() => {
+    if (!session) return undefined;
     void refreshAll();
     if (pollIntervalMs <= 0) return undefined;
     const timer = window.setInterval(() => {
       void refreshAll();
     }, pollIntervalMs);
     return () => window.clearInterval(timer);
-  }, [refreshAll, pollIntervalMs]);
+  }, [session, refreshAll, pollIntervalMs]);
 
-  // Background mock simulation tick
   useEffect(() => {
-    if (mode !== 'mock' || ssePaused) return undefined;
+    if (!session || mode !== 'mock' || ssePaused) return undefined;
     const ticker = window.setInterval(() => {
       mockEngine.tick();
     }, 3500);
     return () => window.clearInterval(ticker);
-  }, [mode, ssePaused]);
+  }, [session, mode, ssePaused]);
 
-  // Real-time SSE subscription (live EventSource or mock SSE listener)
   useEffect(() => {
+    if (!session) return undefined;
     if (ssePaused) {
       setSseStatus('paused');
       return undefined;
     }
+
+    let syncTimer: number | null = null;
+    let lastSyncAt = 0;
+    let disposed = false;
+
+    const triggerDebouncedOverviewSync = () => {
+      const runSync = async () => {
+        lastSyncAt = Date.now();
+        syncTimer = null;
+        const [ovRes, anomRes] = await Promise.allSettled([client.getOverview(), client.getAnomalies()]);
+        if (disposed) return;
+        if (ovRes.status === 'fulfilled') setOverview(ovRes.value);
+        if (anomRes.status === 'fulfilled') setAnomalies(anomRes.value);
+      };
+
+      const elapsed = Date.now() - lastSyncAt;
+      if (elapsed >= 2000 && syncTimer === null) {
+        void runSync();
+      } else if (syncTimer === null) {
+        syncTimer = window.setTimeout(() => {
+          void runSync();
+        }, Math.max(250, 2000 - elapsed));
+      }
+    };
 
     const unsubscribe = client.subscribeAnalyticsStream(
       (updatedRoute) => {
@@ -202,33 +302,74 @@ export default function App() {
           copy[idx] = updatedRoute;
           return copy;
         });
+        triggerDebouncedOverviewSync();
       },
       (status) => setSseStatus(status)
     );
 
     return () => {
+      disposed = true;
+      if (syncTimer !== null) {
+        window.clearTimeout(syncTimer);
+      }
       unsubscribe();
     };
-  }, [client, ssePaused]);
+  }, [session, client, ssePaused]);
+
+  const userIsAdmin = isAdminRole(session?.user.role);
+
+  useEffect(() => {
+    if (!userIsAdmin && activeView === 'simulation') {
+      setActiveView('analytics');
+    }
+  }, [userIsAdmin, activeView]);
 
   function handleModeChange(nextMode: DataMode) {
+    if (nextMode === mode) return;
     setMode(nextMode);
     if (nextMode === 'live') {
+      setSources([]);
+      setIngestStatus(null);
+      setCluster(null);
+      setFailedJobs([]);
+      setOverview(null);
+      setRoutes([]);
+      setAnomalies([]);
+      setProposals([]);
+      setAgentRuns([]);
+      setLastBurst(null);
       setMetricHistory([]);
-      appendActivity('Data Mode', 'Switched to Live Cluster proxy endpoints (:8081–:8091).', 'citron');
-      pushToast('Live Cluster Mode Active', 'citron', 'Polling local/Docker microservices via Vite/Nginx proxies');
+      setLastSseRoute(null);
+      setSseEventCount(0);
+      setLiveServiceErrors({});
+      setReauthPrompt(null);
+      setServiceHealth(buildInitialHealth('live'));
+      pushToast('Live Cluster Mode', 'citron', 'Polling microservices via proxy (:8081–:8091)');
     } else {
+      setLiveServiceErrors({});
+      setReauthPrompt(null);
       setMetricHistory(mockEngine.getMetricHistory());
-      appendActivity('Data Mode', 'Switched to interactive Mock Simulation engine.', 'moss');
-      pushToast('Mock Simulation Active', 'moss', 'Interactive multi-city telemetry & MCP tools enabled');
+      setServiceHealth(buildInitialHealth('mock'));
+      pushToast('Mock Simulation Mode', 'moss', 'Interactive multi-city simulation active');
     }
   }
 
   async function runAction<T>(
     label: string,
     fn: () => Promise<T>,
-    onSuccess: (res: T) => void
+    onSuccess: (res: T) => void,
+    options?: { adminOnly?: boolean }
   ): Promise<T | null> {
+    if (options?.adminOnly && !userIsAdmin) {
+      pushToast('Admin Role Required', 'ochre', 'This simulation or chaos action is restricted to ADMIN.');
+      return null;
+    }
+    if (mode === 'live' && options?.adminOnly && session?.authOrigin === 'local-mock') {
+      const promptMsg = `Admin action "${label}" in Live mode requires an authenticated backend session from Core (:8081).`;
+      setReauthPrompt(promptMsg);
+      pushToast('Backend Re-Authentication Required', 'ochre', promptMsg);
+      return null;
+    }
     setBusyAction(label);
     try {
       const res = await fn();
@@ -238,55 +379,70 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       pushToast(`${label} failed`, 'terracotta', msg);
-      appendActivity(label, `Error: ${msg}`, 'terracotta');
       return null;
     } finally {
       setBusyAction(null);
     }
   }
 
-  const handleToggleSource = async (source: TransitSource) => {
-    await runAction('Toggle Source', () => client.toggleSource(source), (res) => {
-      const stateText = res ? (res.enabled ? 'ENABLED' : 'PAUSED') : 'UPDATED';
-      pushToast(`${source} ${stateText}`, 'moss');
-      appendActivity('Ingestion (:8081)', `Connector ${source} set to ${stateText}.`, 'moss');
-    });
+  const handleToggleSource = async (
+    source: TransitSource,
+    options?: { enabled?: boolean; rateLimit?: number }
+  ) => {
+    await runAction(
+      'Toggle Source',
+      () => client.toggleSource(source, options),
+      (res) => {
+        const rateNote =
+          options?.rateLimit !== undefined ? ` (rate limit ${options.rateLimit} ev/s)` : '';
+        const stateText = res ? (res.enabled ? 'ENABLED' : 'PAUSED') : 'UPDATED';
+        pushToast(`${source} ${stateText}${rateNote}`, 'moss');
+      },
+      { adminOnly: true }
+    );
   };
 
   const handleSimulateBurst = async (count: number, sydneyOnly: boolean) => {
-    await runAction('Simulate Burst', () => client.simulateBurst(count, sydneyOnly), (res) => {
-      setLastBurst(res);
-      pushToast(
-        `Published ${res.publishedToKafka} events`,
-        'citron',
-        `${sydneyOnly ? 'TfNSW Sydney' : 'Multi-city'} burst -> ${res.topic}`
-      );
-      appendActivity(
-        'Core Ingestion (:8081)',
-        `Published ${res.publishedToKafka} ${sydneyOnly ? 'TfNSW Sydney' : 'multi-city'} events to transit.events.raw.`,
-        'citron'
-      );
-    });
+    await runAction(
+      'Simulate Burst',
+      () => client.simulateBurst(count, sydneyOnly),
+      (res) => {
+        setLastBurst(res);
+        pushToast(
+          `Published ${res.publishedToKafka} events`,
+          'citron',
+          `${sydneyOnly ? 'TfNSW Sydney' : 'Multi-city'} -> ${res.topic}`
+        );
+      },
+      { adminOnly: true }
+    );
   };
 
   const handleDevInjectRawEvents = async (count: number) => {
-    await runAction('Dev Raw Inject', () => client.devInjectRawEvents(count), () => {
-      pushToast(`Injected ${count} raw events`, 'moss', 'Sent directly to Worker Manager batcher');
-      appendActivity('Worker Mgr (:8082)', `Dev injected ${count} raw events into batcher.`, 'moss');
-    });
+    await runAction(
+      'Dev Raw Inject',
+      () => client.devInjectRawEvents(count),
+      () => {
+        pushToast(`Injected ${count} raw events`, 'moss', 'Sent to Worker Manager batcher');
+      },
+      { adminOnly: true }
+    );
   };
 
   const handleDevInjectJob = async (routeId: string) => {
-    await runAction('Dev Direct Job', () => client.devInjectJob(routeId), () => {
-      pushToast(`Executed direct job for ${routeId}`, 'moss', 'Analysis Worker (:8091) processed test batch');
-      appendActivity('Worker Pool (:8091)', `Executed standalone dev analytical job for route ${routeId}.`, 'moss');
-    });
+    await runAction(
+      'Dev Direct Job',
+      () => client.devInjectJob(routeId),
+      () => {
+        pushToast(`Executed direct job for ${routeId}`, 'moss', 'Analysis Worker (:8091)');
+      },
+      { adminOnly: true }
+    );
   };
 
   const handleScaleCluster = async (target: number, reason: string) => {
     await runAction('Scale Cluster', () => client.scaleCluster({ targetWorkerCount: target, reason }), () => {
       pushToast(`Scaled cluster to ${target} worker(s)`, 'moss', reason);
-      appendActivity('Worker Mgr (:8082)', `Scaled worker pool to ${target} instance(s): ${reason}`, 'moss');
     });
   };
 
@@ -296,71 +452,80 @@ export default function App() {
       () => client.scaleWorkerPoolDirect({ targetWorkerCount: target, reason }),
       () => {
         pushToast(`Pool :8091 scaled to ${target} worker(s)`, 'citron', reason);
-        appendActivity('Worker Pool (:8091)', `Direct virtual worker pool scale -> ${target} worker(s).`, 'citron');
-      }
+      },
+      { adminOnly: true }
     );
   };
 
   const handleKillWorker = async (workerId: string) => {
-    await runAction('Kill Worker', () => client.killWorker(workerId), () => {
-      pushToast(`Simulated crash on ${workerId}`, 'terracotta', 'Heartbeat stopped; watchdog & DLQ triggered');
-      appendActivity(
-        'Fault Injection (:8091)',
-        `Killed ${workerId}; heartbeat silenced for watchdog & retry demonstration.`,
-        'terracotta'
-      );
-    });
-  };
-
-  const handleKillFirstActiveWorker = async () => {
-    const active = cluster?.workers.find((w) => w.status === 'ACTIVE' || w.status === 'BUSY');
-    if (!active) {
-      pushToast('No active worker to kill', 'ochre', 'Scale up workers first');
-      return;
-    }
-    await handleKillWorker(active.workerId);
+    await runAction(
+      'Kill Worker',
+      () => client.killWorker(workerId),
+      () => {
+        pushToast(`Killed ${workerId}`, 'terracotta', 'Heartbeat stopped; watchdog & DLQ triggered');
+      },
+      { adminOnly: true }
+    );
   };
 
   const handleReplayFailedJobs = async (jobIds: string[]) => {
-    await runAction('Replay Failed Jobs', () => client.replayFailedJobs(jobIds), () => {
-      pushToast(`Replayed ${jobIds.length} DLQ job(s)`, 'moss', jobIds.join(', '));
-      appendActivity('Worker Mgr (:8082)', `Re-queued ${jobIds.length} DLQ job(s) to analytics.jobs.`, 'moss');
+    const uniqueIds = Array.from(new Set(jobIds));
+    await runAction('Replay Failed Jobs', () => client.replayFailedJobs(uniqueIds), () => {
+      pushToast(`Replayed ${uniqueIds.length} DLQ job(s)`, 'moss', uniqueIds.join(', '));
     });
   };
 
   const handleRunInvestigation = async () => {
     await runAction('AI Investigation', () => client.triggerInvestigation(), (run) => {
       pushToast(
-        `AI Investigation ${run.runId}`,
+        `Investigation ${run.runId}`,
         'citron',
-        `Created ${run.proposalsCreated?.length ?? 0} proposal(s) via MCP tools`
-      );
-      appendActivity(
-        'AI Agent (:8084)',
-        `Run ${run.runId} inspected ${run.anomaliesInspected} anomalies and submitted ${run.proposalsCreated?.length ?? 0} proposal(s).`,
-        'citron'
+        `${run.proposalsCreated?.length ?? 0} proposal(s) generated`
       );
     });
   };
 
   const handleUpdateProposalStatus = async (proposalId: string, status: ProposalStatus) => {
     await runAction('Proposal Status', () => client.updateProposalStatus(proposalId, status), (updated) => {
-      const tone = status === 'REJECTED' ? 'ochre' : 'moss';
-      pushToast(`Proposal ${updated.proposalId}: ${updated.status}`, tone, updated.title);
-      appendActivity('Proposals (:8081)', `${updated.proposalId} marked ${updated.status}.`, tone);
+      pushToast(`Proposal ${updated.status}`, status === 'REJECTED' ? 'ochre' : 'moss', updated.title);
     });
   };
 
   const handleCallMcpJsonRpc = async (payload: Record<string, unknown>): Promise<McpJsonRpcResponse> => {
     const res = await client.callMcpJsonRpc(payload);
     await refreshAll();
-    const method = String(payload.method ?? '');
-    if (method === 'tools/call') {
-      const params = payload.params as Record<string, unknown> | undefined;
-      appendActivity('Remote MCP (:8084)', `Executed MCP tool "${String(params?.name ?? '')}".`, 'citron');
-    }
     return res;
   };
+
+  function handleLogout(nextNotice: string | null = null) {
+    clearSession();
+    setSession(null);
+    setActiveView('analytics');
+    setReauthPrompt(null);
+    setReloginNotice(nextNotice);
+    setToasts([]);
+  }
+
+  if (!session) {
+    return (
+      <LoginView
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        notice={reloginNotice}
+        onAuthenticated={(nextSession) => {
+          unauthorizedHandledRef.current = false;
+          setReloginNotice(null);
+          setReauthPrompt(null);
+          setSession(nextSession);
+          pushToast(
+            `Signed in as ${nextSession.user.displayName}`,
+            'moss',
+            `Role: ${nextSession.user.role} · ${nextSession.authOrigin === 'backend' ? 'Live Core Auth' : 'Offline Local Session'}`
+          );
+        }}
+      />
+    );
+  }
 
   const pendingProposalsCount = proposals.filter((p) => p.status === 'PENDING').length;
   const highAnomaliesCount = anomalies.filter(
@@ -368,106 +533,235 @@ export default function App() {
   ).length;
   const deadWorkersCount = cluster?.deadWorkersCount ?? 0;
 
-  return (
-    <div className="app-shell">
-      <SidebarNav
-        activeView={activeView}
-        onSelectView={setActiveView}
-        pendingProposalsCount={pendingProposalsCount}
-        highAnomaliesCount={highAnomaliesCount}
-        deadWorkersCount={deadWorkersCount}
-      />
+  const failingServices = SERVICE_METADATA.filter((meta) => Boolean(liveServiceErrors[meta.key]));
 
-      <div className="main-column">
-        <TopCommandBar
+  return (
+    <>
+      <OfficialBanner />
+      {mode === 'mock' && (
+        <div className="mock-warning-strip" role="alert">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <AlertTriangle size={14} />
+            <span>SIMULATED DATA — NOT CONNECTED TO LIVE CLUSTER</span>
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => handleModeChange('live')}
+            style={{
+              background: 'var(--bg-surface)',
+              borderColor: 'var(--ochre-border)',
+              color: 'var(--ochre-text)'
+            }}
+          >
+            <Server size={12} /> Switch to Live Cluster
+          </button>
+        </div>
+      )}
+      <div className="app-shell">
+        <SidebarNav
           activeView={activeView}
+          onSelectView={setActiveView}
+          user={session.user}
+          authOrigin={session.authOrigin}
+          isAdmin={userIsAdmin}
+          onLogout={() => handleLogout(null)}
           mode={mode}
-          onModeChange={handleModeChange}
-          pollIntervalMs={pollIntervalMs}
-          onPollIntervalChange={setPollIntervalMs}
-          onManualRefresh={() => void refreshAll()}
-          isRefreshing={isRefreshing}
-          lastUpdatedAt={lastUpdatedAt}
           serviceHealth={serviceHealth}
+          pendingProposalsCount={pendingProposalsCount}
+          highAnomaliesCount={highAnomaliesCount}
+          deadWorkersCount={deadWorkersCount}
         />
 
-        <main className="workspace">
-          {activeView === 'overview' && (
-            <CommandOverviewView
-              sources={sources}
-              cluster={cluster}
-              overview={overview}
-              routes={routes}
-              proposals={proposals}
-              activityLog={activityLog}
-              onNavigate={setActiveView}
-              onSimulateBurst={handleSimulateBurst}
-              onKillFirstActiveWorker={handleKillFirstActiveWorker}
-              onRunInvestigation={handleRunInvestigation}
-              onScaleCluster={handleScaleCluster}
-              onUpdateProposalStatus={handleUpdateProposalStatus}
-              busyAction={busyAction}
-            />
-          )}
+        <div className="main-column">
+          <TopCommandBar
+            activeView={activeView}
+            mode={mode}
+            onModeChange={handleModeChange}
+            theme={theme}
+            onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            pollIntervalMs={pollIntervalMs}
+            onTogglePolling={() => setPollIntervalMs((ms) => (ms > 0 ? 0 : 5000))}
+            onManualRefresh={() => void refreshAll()}
+            isRefreshing={isRefreshing}
+            lastUpdatedAt={lastUpdatedAt}
+          />
 
-          {activeView === 'ingestion' && (
-            <IngestionSourcesView
-              sources={sources}
-              lastBurst={lastBurst}
-              onToggleSource={handleToggleSource}
-              onSimulateBurst={handleSimulateBurst}
-              onDevInjectRawEvents={handleDevInjectRawEvents}
-              onDevInjectJob={handleDevInjectJob}
-              busyAction={busyAction}
-            />
-          )}
+          <main className="workspace">
+            {reauthPrompt && (
+              <div className="reauth-banner" role="alert">
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                  <AlertTriangle size={16} color="var(--ochre-text)" style={{ flexShrink: 0, marginTop: 2 }} />
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--ochre-text)' }}>
+                      Live Core Authentication Required
+                    </div>
+                    <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                      {reauthPrompt}
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() =>
+                      handleLogout('Sign in against live Core (:8081) to obtain a backend token for Admin actions.')
+                    }
+                  >
+                    Re-authenticate (:8081)
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setReauthPrompt(null)}
+                    aria-label="Dismiss re-authentication notice"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+            )}
 
-          {activeView === 'workers' && (
-            <WorkerClusterView
-              cluster={cluster}
-              workerPool={workerPool}
-              failedJobs={failedJobs}
-              metricHistory={metricHistory}
-              onScaleCluster={handleScaleCluster}
-              onScalePoolDirect={handleScalePoolDirect}
-              onKillWorker={handleKillWorker}
-              onReplayFailedJobs={handleReplayFailedJobs}
-              busyAction={busyAction}
-            />
-          )}
+            {mode === 'live' && failingServices.length > 0 && (
+              <div className="live-error-banner" role="status">
+                <div style={{ flex: 1, minWidth: 260 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 13, color: 'var(--terracotta-text)' }}>
+                    <AlertTriangle size={15} />
+                    <span>
+                      Live Cluster Connectivity Issue ({failingServices.length} service
+                      {failingServices.length > 1 ? 's' : ''} unreachable or returning errors)
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+                    {failingServices.map((meta) => (
+                      <span
+                        key={meta.key}
+                        className="mono"
+                        style={{
+                          fontSize: 11.5,
+                          padding: '2px 8px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--bg-inset)',
+                          border: '1px solid var(--terracotta-border)',
+                          color: 'var(--text-secondary)'
+                        }}
+                        title={liveServiceErrors[meta.key]}
+                      >
+                        {meta.label} (:{meta.port}): {liveServiceErrors[meta.key]}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={isRefreshing}
+                    onClick={() => void refreshAll()}
+                  >
+                    <RefreshCw size={12} /> Retry
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-moss btn-sm"
+                    onClick={() => handleModeChange('mock')}
+                  >
+                    <Sparkles size={12} /> Switch to Mock
+                  </button>
+                </div>
+              </div>
+            )}
 
-          {activeView === 'analytics' && (
-            <TransitAnalyticsView
-              overview={overview}
-              routes={routes}
-              anomalies={anomalies}
-              sseStatus={sseStatus}
-              sseEventCount={sseEventCount}
-              lastSseRoute={lastSseRoute}
-              ssePaused={ssePaused}
-              onToggleSsePaused={() => setSsePaused((v) => !v)}
-              onInvestigateAnomaly={async () => {
-                await handleRunInvestigation();
-                setActiveView('agent');
-              }}
-              busyAction={busyAction}
-            />
-          )}
+            {activeView === 'analytics' && (
+              <TransitAnalyticsView
+                overview={overview}
+                routes={routes}
+                anomalies={anomalies}
+                sseStatus={sseStatus}
+                sseEventCount={sseEventCount}
+                lastSseRoute={lastSseRoute}
+                ssePaused={ssePaused}
+                onToggleSsePaused={() => setSsePaused((v) => !v)}
+                onAskAiForAnomaly={(anom) => {
+                  setMcpPrefill({
+                    id: Date.now(),
+                    toolName: 'propose_transit_mitigation',
+                    args: {
+                      source: anom.source,
+                      route_id: anom.routeId,
+                      reason: anom.description,
+                      recommended_action: `Apply headway regulation hold near ${anom.stopName} for ${anom.source} ${anom.routeId}`
+                    }
+                  });
+                  setActiveView('agent');
+                }}
+                busyAction={busyAction}
+              />
+            )}
 
-          {activeView === 'agent' && (
-            <AiAgentMcpView
-              proposals={proposals}
-              agentRuns={agentRuns}
-              onRunInvestigation={handleRunInvestigation}
-              onUpdateProposalStatus={handleUpdateProposalStatus}
-              onCallMcpJsonRpc={handleCallMcpJsonRpc}
-              busyAction={busyAction}
-            />
-          )}
-        </main>
+            {activeView === 'ingestion' && (
+              <IngestionSourcesView
+                sources={sources}
+                ingestStatus={ingestStatus}
+                isAdmin={userIsAdmin}
+                onToggleSource={handleToggleSource}
+                onOpenSimulationLab={() => setActiveView('simulation')}
+                busyAction={busyAction}
+              />
+            )}
+
+            {activeView === 'workers' && (
+              <WorkerClusterView
+                cluster={cluster}
+                failedJobs={failedJobs}
+                metricHistory={metricHistory}
+                isAdmin={userIsAdmin}
+                onScaleCluster={handleScaleCluster}
+                onScalePoolDirect={handleScalePoolDirect}
+                onKillWorker={handleKillWorker}
+                onReplayFailedJobs={handleReplayFailedJobs}
+                busyAction={busyAction}
+              />
+            )}
+
+            {activeView === 'agent' && (
+              <AiAgentMcpView
+                proposals={proposals}
+                agentRuns={agentRuns}
+                onRunInvestigation={handleRunInvestigation}
+                onUpdateProposalStatus={handleUpdateProposalStatus}
+                onFetchProposalExecution={(proposalId) => client.getProposalExecution(proposalId)}
+                onCallMcpJsonRpc={handleCallMcpJsonRpc}
+                mcpPrefill={mcpPrefill}
+                busyAction={busyAction}
+              />
+            )}
+
+            {activeView === 'simulation' && userIsAdmin && (
+              <SimulationLabView
+                mode={mode}
+                cluster={cluster}
+                lastBurst={lastBurst}
+                onSimulateBurst={handleSimulateBurst}
+                onKillWorker={handleKillWorker}
+                onScalePoolDirect={handleScalePoolDirect}
+                onDevInjectRawEvents={handleDevInjectRawEvents}
+                onDevInjectJob={handleDevInjectJob}
+                onRunInvestigation={handleRunInvestigation}
+                onFetchClusterStatus={() => client.getClusterStatus()}
+                busyAction={busyAction}
+              />
+            )}
+
+            <footer className="gov-footer">
+              <span>TransitOps · Distributed Public Transit Analytics &amp; Operations Console</span>
+              <span className="mono">SSOT: core_db (:8081) · MCP SSE (:8084)</span>
+            </footer>
+          </main>
+        </div>
       </div>
 
-      {/* Floating Toast Stack */}
       {toasts.length > 0 && (
         <div className="toast-stack" role="status" aria-live="polite">
           {toasts.map((toast) => (
@@ -496,6 +790,6 @@ export default function App() {
           ))}
         </div>
       )}
-    </div>
+    </>
   );
 }

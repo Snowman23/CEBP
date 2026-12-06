@@ -24,6 +24,31 @@ export interface SourceStatusDto {
   ingestedEventsCount: number;
   lastEventAt: string | null;
   endpointSummary: string;
+  rateLimitPerSecond?: number | null;
+}
+
+export interface IngestStatusDto {
+  stored: number;
+  published: number;
+  pending: number;
+  hslRateLimit?: number | null;
+}
+
+export interface ProposalExecutionDto {
+  proposalId: string;
+  status?: string;
+  attempts: number;
+  maxAttempts?: number | null;
+  nextAttemptAt?: string | null;
+  lastError?: string | null;
+  executedAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface McpPrefillRequest {
+  id: number;
+  toolName: string;
+  args: Record<string, string>;
 }
 
 export interface OperationalProposalDto {
@@ -184,9 +209,32 @@ export interface McpJsonRpcResponse {
   error?: Record<string, unknown>;
 }
 
-export type NavView = 'overview' | 'ingestion' | 'workers' | 'analytics' | 'agent';
+export type NavView = 'analytics' | 'ingestion' | 'workers' | 'agent' | 'simulation';
 
 export type DataMode = 'mock' | 'live';
+
+export type ThemeMode = 'dark' | 'light';
+
+export type UserRole = 'ADMIN' | 'OPERATOR';
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  displayName: string;
+  email: string;
+  role: UserRole;
+}
+
+export type AuthOrigin = 'backend' | 'local-mock';
+
+export interface AuthSession {
+  user: AuthUser;
+  token: string;
+  issuedAt: string;
+  expiresAt: string;
+  remember: boolean;
+  authOrigin: AuthOrigin;
+}
 
 export type ServiceKey = 'core' | 'workerManager' | 'results' | 'mcpAgent' | 'workerPool';
 
@@ -208,14 +256,6 @@ export interface ClusterMetricSample {
   waitingTasks: number;
   throughput: number;
   activeWorkers: number;
-}
-
-export interface ActivityLogItem {
-  id: string;
-  timestamp: string;
-  component: string;
-  message: string;
-  tone: 'moss' | 'citron' | 'ochre' | 'terracotta';
 }
 
 export interface ToastNotice {

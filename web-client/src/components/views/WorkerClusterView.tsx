@@ -1,10 +1,9 @@
 import React, { useState } from 'react';
-import { Cpu, RotateCcw, Skull, Sliders, Zap } from 'lucide-react';
+import { Cpu, Minus, Plus, RotateCcw, Skull } from 'lucide-react';
 import type {
   ClusterMetricSample,
   FailedJobDto,
-  WorkerClusterStatusDto,
-  WorkerPoolSnapshot
+  WorkerClusterStatusDto
 } from '../../types/cebp';
 import {
   formatNumber,
@@ -16,9 +15,9 @@ import { LatencyTrendChart, QueueThroughputSpark } from '../charts/TelemetryChar
 
 interface WorkerClusterViewProps {
   cluster: WorkerClusterStatusDto | null;
-  workerPool: WorkerPoolSnapshot | null;
   failedJobs: FailedJobDto[];
   metricHistory: ClusterMetricSample[];
+  isAdmin: boolean;
   onScaleCluster: (target: number, reason: string) => Promise<void>;
   onScalePoolDirect: (target: number, reason: string) => Promise<void>;
   onKillWorker: (workerId: string) => Promise<void>;
@@ -26,13 +25,11 @@ interface WorkerClusterViewProps {
   busyAction: string | null;
 }
 
-const TARGET_WORKER_PRESETS = [1, 2, 3, 4, 6, 8];
-
 export const WorkerClusterView: React.FC<WorkerClusterViewProps> = ({
   cluster,
-  workerPool,
   failedJobs,
   metricHistory,
+  isAdmin,
   onScaleCluster,
   onScalePoolDirect,
   onKillWorker,
@@ -40,192 +37,164 @@ export const WorkerClusterView: React.FC<WorkerClusterViewProps> = ({
   busyAction
 }) => {
   const [targetWorkers, setTargetWorkers] = useState<number>(4);
-  const [scaleReason, setScaleReason] = useState<string>('Operator capacity adjustment via CEBP dashboard');
+  const [scaleReason, setScaleReason] = useState<string>('Operator capacity adjustment');
+  const [chartTab, setChartTab] = useState<'latency' | 'queue'>('latency');
   const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
 
   const workers = cluster?.workers ?? [];
   const unReplayedJobs = failedJobs.filter((j) => !j.replayed);
+  const uniqueUnReplayedJobIds = Array.from(new Set(unReplayedJobs.map((j) => j.jobId)));
+  const uniqueSelectedJobIds = Array.from(
+    new Set(selectedJobIds.filter((id) => uniqueUnReplayedJobIds.includes(id)))
+  );
 
   function toggleJobSelection(jobId: string) {
-    setSelectedJobIds((prev) => (prev.includes(jobId) ? prev.filter((id) => id !== jobId) : [...prev, jobId]));
+    setSelectedJobIds((prev) =>
+      prev.includes(jobId) ? prev.filter((id) => id !== jobId) : Array.from(new Set([...prev, jobId]))
+    );
   }
 
   return (
     <>
-      {/* Cluster Metric Strip */}
+      {/* 4 Singular Cluster KPIs */}
       <section className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">Active / Dead Workers</div>
           <div className="kpi-value">
-            <span style={{ color: 'var(--moss-bright)' }}>{cluster?.activeWorkersCount ?? 0}</span>
-            <span style={{ color: 'var(--text-muted)', fontSize: 18 }}> / </span>
-            <span style={{ color: (cluster?.deadWorkersCount ?? 0) > 0 ? 'var(--terracotta)' : 'var(--text-muted)' }}>
+            <span style={{ color: 'var(--moss-text)' }}>{cluster?.activeWorkersCount ?? 0}</span>
+            <span style={{ color: 'var(--text-muted)', fontSize: 17 }}> / </span>
+            <span style={{ color: (cluster?.deadWorkersCount ?? 0) > 0 ? 'var(--terracotta-text)' : 'var(--text-muted)' }}>
               {cluster?.deadWorkersCount ?? 0}
             </span>
           </div>
           <div className="kpi-sub">
-            Autoscaler:{' '}
-            <span style={{ color: cluster?.autoScalingEnabled ? 'var(--moss-bright)' : 'var(--ochre)' }}>
-              {cluster?.autoScalingEnabled ? 'ENABLED' : 'MANUAL'}
-            </span>
+            Autoscaler: <span className="mono">{cluster?.autoScalingEnabled ? 'ENABLED' : 'MANUAL'}</span>
           </div>
         </div>
 
         <div className="kpi-card citron">
-          <div className="kpi-label">Waiting Tasks Queue</div>
-          <div className="kpi-value">{cluster?.waitingTasksCount ?? 0}</div>
+          <div className="kpi-label">Waiting Queue</div>
+          <div className="kpi-value" style={{ color: 'var(--citron-text)' }}>
+            {cluster?.waitingTasksCount ?? 0}
+          </div>
           <div className="kpi-sub">
-            Throughput <span className="mono">{(cluster?.throughputTasksPerSec ?? 0).toFixed(1)} jobs/s</span>
+            <span className="mono">{formatNumber(cluster?.completedTasksTotal ?? 0)}</span> completed total
           </div>
         </div>
 
         <div className="kpi-card chartreuse">
-          <div className="kpi-label">Latency (p50 / p95 / p99)</div>
-          <div className="kpi-value" style={{ fontSize: 21 }}>
-            {Math.round(cluster?.p50ProcessingTimeMs ?? 0)} /{' '}
-            <span style={{ color: 'var(--citron-bright)' }}>{Math.round(cluster?.p95ProcessingTimeMs ?? 0)}</span> /{' '}
-            {Math.round(cluster?.p99ProcessingTimeMs ?? 0)}
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}> ms</span>
+          <div className="kpi-label">p95 Latency</div>
+          <div className="kpi-value">
+            {Math.round(cluster?.p95ProcessingTimeMs ?? 0)}
+            <span style={{ fontSize: 13, color: 'var(--text-muted)' }}> ms</span>
           </div>
-          <div className="kpi-sub">Scale-up trigger when p95 &gt; 2500ms</div>
+          <div className="kpi-sub">
+            p50 {Math.round(cluster?.p50ProcessingTimeMs ?? 0)}ms · p99 {Math.round(cluster?.p99ProcessingTimeMs ?? 0)}ms
+          </div>
         </div>
 
         <div className="kpi-card ochre">
-          <div className="kpi-label">Completed / Failed Jobs</div>
-          <div className="kpi-value">
-            {formatNumber(cluster?.completedTasksTotal ?? 0)}
-            <span style={{ color: 'var(--text-muted)', fontSize: 18 }}> / </span>
-            <span style={{ color: (cluster?.failedTasksTotal ?? 0) > 0 ? 'var(--ochre)' : 'var(--text-secondary)' }}>
-              {formatNumber(cluster?.failedTasksTotal ?? 0)}
-            </span>
-          </div>
+          <div className="kpi-label">Throughput</div>
+          <div className="kpi-value">{(cluster?.throughputTasksPerSec ?? 0).toFixed(1)}/s</div>
           <div className="kpi-sub">
-            <span className="mono">{unReplayedJobs.length}</span> awaiting DLQ replay
+            <span className="mono">{uniqueUnReplayedJobIds.length}</span> job(s) in DLQ
           </div>
         </div>
       </section>
 
-      {/* Autoscaler Decision Banner */}
-      <div
-        className="card-elevated"
-        style={{
-          padding: '11px 16px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          flexWrap: 'wrap'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <Zap size={16} color="var(--citron)" />
-          <div>
-            <span style={{ fontSize: 11.5, textTransform: 'uppercase', color: 'var(--text-muted)', fontWeight: 600 }}>
-              Last Autoscaler Decision:{' '}
-            </span>
-            <span className="mono" style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
-              {cluster?.lastScalingDecision || 'No scaling events recorded yet'}
-            </span>
-          </div>
-        </div>
-        {workerPool && (
-          <span className="badge badge-moss">
-            Pool :8091 reports {Object.keys(workerPool.workers).length} virtual worker(s)
-          </span>
-        )}
-      </div>
-
-      {/* Charts Row */}
-      <section className="grid-2">
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <div className="card-title">Processing Latency Trend</div>
-              <div className="card-desc">Sliding window p50, p95, and p99 latency vs 2500ms autoscaling threshold</div>
-            </div>
-          </div>
-          <LatencyTrendChart samples={metricHistory} />
-        </div>
-
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <div className="card-title">Queue Depth &amp; Throughput</div>
-              <div className="card-desc">Waiting tasks backlog overlaid with completed jobs per second</div>
-            </div>
-          </div>
-          <QueueThroughputSpark samples={metricHistory} />
-        </div>
-      </section>
-
-      {/* Dynamic Scaling Control Panel */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <div className="card-title">
-              <Sliders size={16} color="var(--citron)" /> Dynamic Virtual Worker Pool Scaling
-            </div>
-            <div className="card-desc">
-              Scale via Worker Manager (<code className="mono">POST /api/v1/scaling/trigger</code>) or directly on the Virtual Worker Pool (<code className="mono">:8091</code>).
-            </div>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+      {/* Compact Scaling Bar */}
+      <section className="card" style={{ padding: '13px 16px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 600 }}>Target Workers:</span>
-            <div className="pill-row">
-              {TARGET_WORKER_PRESETS.map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  className={`pill-btn mono ${targetWorkers === n ? 'active' : ''}`}
-                  onClick={() => setTargetWorkers(n)}
-                >
-                  {n}
-                </button>
-              ))}
-            </div>
+            <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)' }}>Target Pool:</span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setTargetWorkers((v) => Math.max(1, v - 1))}
+              aria-label="Decrease target workers"
+            >
+              <Minus size={13} />
+            </button>
+            <span className="mono" style={{ minWidth: 26, textAlign: 'center', fontSize: 16, fontWeight: 700, color: 'var(--citron-text)' }}>
+              {targetWorkers}
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setTargetWorkers((v) => Math.min(8, v + 1))}
+              aria-label="Increase target workers"
+            >
+              <Plus size={13} />
+            </button>
           </div>
 
           <input
             type="text"
             className="input"
-            style={{ flex: 1, minWidth: 220 }}
+            style={{ flex: 1, minWidth: 200 }}
             value={scaleReason}
             onChange={(e) => setScaleReason(e.target.value)}
-            placeholder="Reason for scaling decision"
+            placeholder="Reason for scaling"
           />
 
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busyAction !== null}
-            onClick={() => void onScaleCluster(targetWorkers, scaleReason)}
-          >
-            <Cpu size={14} /> Scale via Manager ({targetWorkers})
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-moss"
-            disabled={busyAction !== null}
-            onClick={() => void onScalePoolDirect(targetWorkers, scaleReason)}
-          >
-            Scale Pool Direct (:8091)
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busyAction !== null}
+              onClick={() => void onScaleCluster(targetWorkers, scaleReason)}
+            >
+              <Cpu size={13} /> Scale Cluster ({targetWorkers})
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busyAction !== null}
+                onClick={() => void onScalePoolDirect(targetWorkers, scaleReason)}
+              >
+                Direct :8091
+              </button>
+            )}
+          </div>
         </div>
+        <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 8 }}>
+          Decision: {cluster?.lastScalingDecision || 'No scaling events recorded yet'}
+        </div>
+      </section>
+
+      {/* Single Tabbed Telemetry Chart */}
+      <section className="card">
+        <div className="card-header">
+          <div className="card-title">Cluster Telemetry</div>
+          <div className="subtabs">
+            <button
+              type="button"
+              className={`subtab-btn ${chartTab === 'latency' ? 'active' : ''}`}
+              onClick={() => setChartTab('latency')}
+            >
+              Latency (p50 / p95 / p99)
+            </button>
+            <button
+              type="button"
+              className={`subtab-btn ${chartTab === 'queue' ? 'active' : ''}`}
+              onClick={() => setChartTab('queue')}
+            >
+              Queue &amp; Throughput
+            </button>
+          </div>
+        </div>
+        {chartTab === 'latency' ? (
+          <LatencyTrendChart samples={metricHistory} />
+        ) : (
+          <QueueThroughputSpark samples={metricHistory} />
+        )}
       </section>
 
       {/* Worker Nodes Registry */}
       <section className="card">
         <div className="card-header">
-          <div>
-            <div className="card-title">Registered Analysis Worker Nodes</div>
-            <div className="card-desc">
-              5-second Kafka heartbeats on <code className="mono">worker.telemetry</code>; HeartbeatWatchdog marks silent nodes DEAD after 15s.
-            </div>
-          </div>
+          <div className="card-title">Registered Analysis Workers (15s Heartbeat Watchdog)</div>
         </div>
 
         <div className="table-wrap">
@@ -237,8 +206,8 @@ export const WorkerClusterView: React.FC<WorkerClusterViewProps> = ({
                 <th>Current Job</th>
                 <th>Processed</th>
                 <th>Failed</th>
-                <th>Heartbeat Freshness (15s TTL)</th>
-                <th>Fault Injection</th>
+                <th>Heartbeat Freshness</th>
+                {isAdmin && <th>Action</th>}
               </tr>
             </thead>
             <tbody>
@@ -260,14 +229,20 @@ export const WorkerClusterView: React.FC<WorkerClusterViewProps> = ({
                     <td>
                       <span className={workerStatusBadgeClass(w.status)}>{w.status}</span>
                     </td>
-                    <td className="mono" style={{ fontSize: 12, color: w.currentJobId ? 'var(--citron-bright)' : 'var(--text-muted)' }}>
+                    <td className="mono" style={{ fontSize: 12, color: w.currentJobId ? 'var(--citron-text)' : 'var(--text-muted)' }}>
                       {w.currentJobId || 'idle'}
                     </td>
                     <td className="mono">{formatNumber(w.processedJobsCount)}</td>
-                    <td className="mono" style={{ color: w.failedJobsCount > 0 ? 'var(--ochre)' : 'var(--text-secondary)' }}>
-                      {w.failedJobsCount}
+                    <td
+                      className="mono"
+                      style={{
+                        color: w.failedJobsCount > 0 ? 'var(--terracotta-text)' : 'var(--text-muted)',
+                        fontWeight: w.failedJobsCount > 0 ? 600 : 400
+                      }}
+                    >
+                      {formatNumber(w.failedJobsCount)}
                     </td>
-                    <td style={{ minWidth: 185 }}>
+                    <td style={{ minWidth: 170 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, marginBottom: 4 }}>
                         <span className="mono">{formatRelativeAge(w.lastHeartbeatAt)}</span>
                         <span className="mono" style={{ color: 'var(--text-muted)' }}>
@@ -278,23 +253,25 @@ export const WorkerClusterView: React.FC<WorkerClusterViewProps> = ({
                         <div className="meter-fill" style={{ width: `${freshnessPct}%`, background: barColor }} />
                       </div>
                     </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        disabled={w.status === 'DEAD' || busyAction !== null}
-                        onClick={() => void onKillWorker(w.workerId)}
-                      >
-                        <Skull size={13} /> Simulate Crash
-                      </button>
-                    </td>
+                    {isAdmin && (
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={w.status === 'DEAD' || busyAction !== null}
+                          onClick={() => void onKillWorker(w.workerId)}
+                        >
+                          <Skull size={13} /> Kill
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
               {workers.length === 0 && (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
-                    No workers registered in cluster state.
+                  <td colSpan={isAdmin ? 7 : 6} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+                    No workers registered.
                   </td>
                 </tr>
               )}
@@ -303,37 +280,32 @@ export const WorkerClusterView: React.FC<WorkerClusterViewProps> = ({
         </div>
       </section>
 
-      {/* Failed Jobs & DLQ */}
+      {/* Dead-Letter Queue */}
       <section className="card">
         <div className="card-header">
-          <div>
-            <div className="card-title">Failed Analytical Jobs &amp; Dead-Letter Queue (DLQ)</div>
-            <div className="card-desc">
-              Jobs exceeding max retries (3 attempts) appear here and can be replayed to <code className="mono">analytics.jobs</code>.
-            </div>
-          </div>
+          <div className="card-title">Dead-Letter Queue (DLQ)</div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn btn-moss btn-sm"
-              disabled={selectedJobIds.length === 0 || busyAction !== null}
+              disabled={uniqueSelectedJobIds.length === 0 || busyAction !== null}
               onClick={() => {
-                void onReplayFailedJobs(selectedJobIds);
+                void onReplayFailedJobs(Array.from(new Set(uniqueSelectedJobIds)));
                 setSelectedJobIds([]);
               }}
             >
-              <RotateCcw size={13} /> Replay Selected ({selectedJobIds.length})
+              <RotateCcw size={13} /> Replay Selected ({uniqueSelectedJobIds.length})
             </button>
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={unReplayedJobs.length === 0 || busyAction !== null}
+              disabled={uniqueUnReplayedJobIds.length === 0 || busyAction !== null}
               onClick={() => {
-                void onReplayFailedJobs(unReplayedJobs.map((j) => j.jobId));
+                void onReplayFailedJobs(Array.from(new Set(uniqueUnReplayedJobIds)));
                 setSelectedJobIds([]);
               }}
             >
-              <RotateCcw size={13} /> Replay All Pending ({unReplayedJobs.length})
+              <RotateCcw size={13} /> Replay All ({uniqueUnReplayedJobIds.length})
             </button>
           </div>
         </div>
@@ -342,24 +314,22 @@ export const WorkerClusterView: React.FC<WorkerClusterViewProps> = ({
           <table className="data-table">
             <thead>
               <tr>
-                <th style={{ width: 34 }} />
+                <th style={{ width: 32 }} />
                 <th>Job ID</th>
-                <th>Source / Route</th>
-                <th>Job Type</th>
+                <th>Route</th>
                 <th>Attempts</th>
-                <th>Last Worker</th>
                 <th>Error</th>
                 <th>Status</th>
               </tr>
             </thead>
             <tbody>
               {failedJobs.map((job) => (
-                <tr key={job.jobId}>
+                <tr key={`${job.jobId}-${job.attemptCount}-${job.failedAt}`}>
                   <td>
                     <input
                       type="checkbox"
                       disabled={job.replayed}
-                      checked={selectedJobIds.includes(job.jobId)}
+                      checked={uniqueSelectedJobIds.includes(job.jobId)}
                       onChange={() => toggleJobSelection(job.jobId)}
                       aria-label={`Select ${job.jobId}`}
                     />
@@ -373,12 +343,8 @@ export const WorkerClusterView: React.FC<WorkerClusterViewProps> = ({
                       {job.routeId}
                     </span>
                   </td>
-                  <td className="mono" style={{ fontSize: 11.5 }}>
-                    {job.jobType}
-                  </td>
                   <td className="mono">{job.attemptCount}/3</td>
-                  <td className="mono">{job.lastWorkerId}</td>
-                  <td style={{ maxWidth: 320, fontSize: 12, color: 'var(--text-secondary)' }}>{job.errorMessage}</td>
+                  <td style={{ maxWidth: 340, fontSize: 12, color: 'var(--text-secondary)' }}>{job.errorMessage}</td>
                   <td>
                     {job.replayed ? (
                       <span className="badge badge-moss">REPLAYED</span>
@@ -390,7 +356,7 @@ export const WorkerClusterView: React.FC<WorkerClusterViewProps> = ({
               ))}
               {failedJobs.length === 0 && (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+                  <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
                     No failed jobs in the Dead-Letter Queue.
                   </td>
                 </tr>
