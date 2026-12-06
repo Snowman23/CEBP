@@ -16,11 +16,13 @@
 | `./docs/IMPLEMENTATION_PLAN.md` | End-to-end phased implementation plan, directory structure, API/Kafka schemas, and verification checklist. | Active |
 
 ### 1.2 Implementation Status Summary
-- **Current State**: **Phase 1 (Day-1 Shared Foundation) is 100% implemented and verified (`mvn clean install` passing across all 7 modules).**
-- **Ready for Parallel 4-Way Team Development**:
-  - `common-events` (4 Kafka event records, 4 topic constants, shared REST DTOs, and `SampleTransitFixtures`) is locked and installed.
-  - `docker-compose.yml` (Redpanda Kafka `:9092`, Redpanda Console `:8080`, PostgreSQL `core_db` `:5432`, plus full microservice profiles) is ready.
-  - All 5 Spring Boot microservices (`core-management-service` `:8081`, `worker-manager-service` `:8082`, `analysis-worker` `:8091`, `analytics-results-service` `:8083`, `mcp-agent-service` `:8084`) and `web-client` (`:3000`) have working starter shells, OpenAPI `/swagger-ui.html`, and standalone `/api/v1/dev/...` simulators.
+- **Audit Date (2026-12-06) — Build Status on `main` (`16f879c`)**: `mvn compile` succeeds across all 7 modules, **but `mvn test` FAILS** because `worker-manager-service` added `WorkerRegistryServiceTest.java` without declaring `spring-boot-starter-test` in `worker-manager-service/pom.xml`.
+- **Per-Workstream Status**:
+  - **Foundation (`common-events`, `docker-compose.yml`)**: Locked and installed; microservices in `docker-compose.yml` are gated behind `profiles: ["full"]` and have not yet been verified end-to-end via `docker compose up --build`.
+  - **Member 1 (`core-management-service` `:8081`)**: Substantive implementation (~80–85%: JPA SSOT entities, transactional outbox, TfNSW JSON + deterministic replay, TfL REST, HSL MQTT + rate limiter, proposal execution, 7 test suites) exists on **unmerged** remote branch `origin/feature/core-management-member1` (`6b2d926`); `main` still has only the Day-1 starter stub. Has a scaling response contract mismatch with Member 2 (`"Scaled to "` vs `"Scaled/requested "`) and pending real PostgreSQL/Kafka verification.
+  - **Member 2 (`worker-manager-service` `:8082`)**: Merged to `main` (PRs #1 & #2) with all 7 modularized classes, but has critical defects: broken `mvn test`, unwired `JobDispatcher.timedOutJobs()` (dead code), false `DEAD` worker zombies on scale-down, scaling response contract mismatch with Member 1, unbounded `RestTemplate` timeouts on Spring's single-threaded scheduler, discarded registration metadata (`host`, `port`, `capacity`), and missing retry backoff / `replayed=true`.
+  - **Member 3 (`analysis-worker` `:8091` + `analytics-results-service` `:8083`)**: **Not started** beyond Day-1 starter stubs (0 commits since Nov 15).
+  - **Member 4 (`mcp-agent-service` `:8084` + `web-client` `:3000`)**: **Not started** beyond Day-1 starter stubs (0 commits since Nov 15; local branch `feature/mcp-ai-ui-member4` has 0 commits ahead of `main`).
 
 ---
 

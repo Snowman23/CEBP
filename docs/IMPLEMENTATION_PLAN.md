@@ -299,48 +299,49 @@ After a **30-minute Day-1 kickoff** where the team locks down `common-events` (t
 ## 4. Phased Execution Plan (Step-by-Step Roadmap)
 
 ### Phase 1: Foundation, Infrastructure & Common Contracts (COMPLETED)
+> **Audit Note (2026-12-06)**: Day-1 foundation is complete and `mvn compile` passes across all 7 modules, **but `mvn test` currently FAILS on `main`** (`16f879c`) because `worker-manager-service` added `WorkerRegistryServiceTest` without declaring `spring-boot-starter-test` in `worker-manager-service/pom.xml`.
 - [x] **Task 1.1**: Create parent `pom.xml` in `CEBP/` with Java 21, Spring Boot 3.4.3 BOM, Spring for Apache Kafka, SpringDoc OpenAPI (`2.8.5`), Jackson JSR310, and Eclipse Paho MQTT.
 - [x] **Task 1.2**: Implement `common-events` module containing `NormalizedTransitEvent`, `AnalyticalJobMessage`, `WorkerTelemetryMessage`, `AnalyticalResultMessage`, shared cross-service REST DTOs, `SampleTransitFixtures`, and `KafkaTopics`.
 - [x] **Task 1.3**: Create `docker-compose.yml` (`redpanda`, `redpanda-console`, `core-postgres`, plus microservice containers) and runnable starter shells with standalone dev simulators for all 4 team members.
 
-### Phase 2: Core Management Service & Initial Scope (TfNSW + Multi-Source Ingestion)
-- [ ] **Task 2.1**: Scaffold `core-management-service` (`:8081`) with PostgreSQL JPA entities (`MonitoredSourceEntity`, `IngestedTransitEventEntity`, `OperationalProposalEntity`) and Flyway/DDL auto-schema initialization.
-- [ ] **Task 2.2 (Initial Scope Priority)**: Implement **Transport for NSW (TfNSW)** connector (`TfNswApiClient`, `TfNswDepartureMonClient`, `TfNswGtfsRealtimeParser`, and `TfNswReplayFallback`) adhering to `https://opendata.transport.nsw.gov.au/developers/api-basics` (`https://api.transport.nsw.gov.au/v1/`, header `Authorization: apikey <key>`).
-- [ ] **Task 2.3**: Implement the secondary connectors:
+### Phase 2: Core Management Service & Initial Scope (UNMERGED — on remote branch `origin/feature/core-management-member1` @ `6b2d926`; `main` still at Day-1 stub)
+- [ ] **Task 2.1**: Scaffold `core-management-service` (`:8081`) with PostgreSQL JPA entities (`MonitoredSourceEntity`, `IngestedTransitEventEntity`, `OperationalProposalEntity`) and Flyway/DDL auto-schema initialization. — *[Unmerged branch: JPA entities/repos/outbox implemented on `feature/core-management-member1`, tested on H2 only; real PostgreSQL verification pending]*
+- [ ] **Task 2.2 (Initial Scope Priority)**: Implement **Transport for NSW (TfNSW)** connector (`TfNswApiClient`, `TfNswDepartureMonClient`, `TfNswGtfsRealtimeParser`, and `TfNswReplayFallback`) adhering to `https://opendata.transport.nsw.gov.au/developers/api-basics` (`https://api.transport.nsw.gov.au/v1/`, header `Authorization: apikey <key>`). — *[Unmerged branch: JSON Departure Monitor + replay fallback implemented; `TfNswGtfsRealtimeParser` (Protobuf) omitted under JSON-first scope]*
+- [ ] **Task 2.3**: Implement the secondary connectors: — *[Unmerged branch: TfL REST, HSL MQTT + rate limiter, and burst generator implemented; `MtaGtfsRtConnector` omitted/disabled]*
   - `TflStopArrivalsConnector` (`https://api.tfl.gov.uk/StopPoint/{id}/Arrivals`)
   - `HslMqttStreamingConnector` (`mqtt://mqtt.hsl.fi:1883`, topic `/hfp/v2/journey/ongoing/vp/#`)
   - `MtaGtfsRtConnector` (`https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-ace`)
   - `WorkloadBurstGenerator` (for on-demand stress testing & fault injection)
-- [ ] **Task 2.4**: Implement Kafka producer (`transit.events.raw`) and OpenAPI-annotated REST controllers (`IngestionController`, `ProposalController`).
+- [ ] **Task 2.4**: Implement Kafka producer (`transit.events.raw`) and OpenAPI-annotated REST controllers (`IngestionController`, `ProposalController`). — *[Unmerged branch: transactional outbox Kafka producer + OpenAPI endpoints implemented; BLOCKED on merge & incompatible scaling response check against Member 2's `DynamicWorkerScaler`]*
 
-### Phase 3: Worker Manager & Dynamic Analysis Workers
-- [ ] **Task 3.1**: Scaffold `worker-manager-service` (`:8082`) with `WorkerRegistryService`, `HeartbeatWatchdog`, `RawEventWindowBatcher`, `JobDispatcher`, `WorkloadMetricsTracker`, `RetryAndDlqManager`, and `DynamicWorkerScaler`.
-- [ ] **Task 3.2**: Expose OpenAPI-documented REST endpoints on `worker-manager-service` for worker status, latency percentiles (`p50`/`p95`/`p99`), waiting tasks, manual/auto scaling, and DLQ job replay.
-- [ ] **Task 3.3**: Scaffold `analysis-worker` (`:8091+`) with registration client, 5-second Kafka heartbeat emitter, `AnalyticalJobConsumer`, and the 3 concurrent processors (`DelayAndPunctualityAnalyzer`, `HeadwayBunchingAnalyzer`, `SpeedAndTelemetryAnomalyAnalyzer`).
-- [ ] **Task 3.4**: Verify dynamic scaling and fault recovery: simulate a burst of 500 events, verify Worker Manager scales up workers, kill a worker mid-job, and verify `HeartbeatWatchdog` marks it `DEAD` and `RetryAndDlqManager` retries the task.
+### Phase 3: Worker Manager & Dynamic Analysis Workers (PARTIAL — Member 2 merged on `main` with critical defects; Member 3 untouched)
+- [ ] **Task 3.1**: Scaffold `worker-manager-service` (`:8082`) with `WorkerRegistryService`, `HeartbeatWatchdog`, `RawEventWindowBatcher`, `JobDispatcher`, `WorkloadMetricsTracker`, `RetryAndDlqManager`, and `DynamicWorkerScaler`. — *[Partial / Merged on `main` with defects: all 7 classes exist, but `mvn test` fails to compile (missing `spring-boot-starter-test`), `JobDispatcher.timedOutJobs()` is dead code, `DynamicWorkerScaler` breaks Member 1 contract & creates false DEAD zombies on scale-down, no RestTemplate timeout on single-threaded scheduler, `registerWorker` drops host/port/capacity, retry backoff & `replayed=true` missing]*
+- [ ] **Task 3.2**: Expose OpenAPI-documented REST endpoints on `worker-manager-service` for worker status, latency percentiles (`p50`/`p95`/`p99`), waiting tasks, manual/auto scaling, and DLQ job replay. — *[Partial / Merged on `main`: core endpoints exposed & OpenAPI-annotated, but autoscaler enable/disable toggle is unwired, failed scaling returns HTTP 200, and module fails `mvn test`]*
+- [ ] **Task 3.3**: Scaffold `analysis-worker` (`:8091+`) with registration client, 5-second Kafka heartbeat emitter, `AnalyticalJobConsumer`, and the 3 concurrent processors (`DelayAndPunctualityAnalyzer`, `HeadwayBunchingAnalyzer`, `SpeedAndTelemetryAnomalyAnalyzer`). — *[Not started beyond Day-1 starter stub: 0 commits; fake HashMap worker pool, single KafkaListener, fake delay/bunching/speed math, no startup registration, missing `JOB_STARTED`/`JOB_FAILED` telemetry]*
+- [ ] **Task 3.4**: Verify dynamic scaling and fault recovery: simulate a burst of 500 events, verify Worker Manager scales up workers, kill a worker mid-job, and verify `HeartbeatWatchdog` marks it `DEAD` and `RetryAndDlqManager` retries the task. — *[Not verified: E2E scaling & crash recovery currently broken due to missing `JOB_STARTED`/`JOB_FAILED` telemetry and unwired job timeout detection]*
 
-### Phase 4: Analytics Results Service
-- [ ] **Task 4.1**: Scaffold `analytics-results-service` (`:8083`) connected to `results_db`.
-- [ ] **Task 4.2**: Implement `AnalyticalResultsConsumer` consuming `analytics.results` and updating route performance summaries and anomaly logs.
-- [ ] **Task 4.3**: Expose OpenAPI-documented REST endpoints (`/api/v1/analytics/overview`, `/routes`, `/anomalies`) and SSE live stream (`/api/v1/analytics/stream`).
+### Phase 4: Analytics Results Service (NOT STARTED — Day-1 starter stub only)
+- [ ] **Task 4.1**: Scaffold `analytics-results-service` (`:8083`) connected to `results_db`. — *[Not started: in-memory maps only, no JPA/H2 `results_db`]*
+- [ ] **Task 4.2**: Implement `AnalyticalResultsConsumer` consuming `analytics.results` and updating route performance summaries and anomaly logs. — *[Starter stub only: listener overwrites per-route state and seeds fake Sydney fixture unconditionally on startup]*
+- [ ] **Task 4.3**: Expose OpenAPI-documented REST endpoints (`/api/v1/analytics/overview`, `/routes`, `/anomalies`) and SSE live stream (`/api/v1/analytics/stream`). — *[Starter stub only: `/overview` hardcodes fake `TFL=95.0` and `HSL=42.0` delays; missing `sinceMinutes` and per-route query filters]*
 
-### Phase 5: Remote MCP Server & Autonomous AI Agent
-- [ ] **Task 5.1**: Scaffold `mcp-agent-service` (`:8084`) with a remotely accessible MCP Server (SSE / HTTP) exposing the 7 tools (`get_transit_anomalies`, `get_route_performance`, `get_worker_cluster_status`, `list_failed_analytical_jobs`, `propose_worker_scaling`, `propose_failed_jobs_replay`, `propose_transit_mitigation`).
-- [ ] **Task 5.2**: Implement `AutonomousTransitOpsAgent` that periodically and on-demand invokes the MCP tools, analyzes transit delays and worker bottlenecks, and creates concrete proposals in `core-management-service`.
-- [ ] **Task 5.3**: Add OpenAPI endpoints for viewing agent investigation logs and triggering an immediate investigation cycle.
+### Phase 5: Remote MCP Server & Autonomous AI Agent (NOT STARTED — Day-1 starter stub only)
+- [ ] **Task 5.1**: Scaffold `mcp-agent-service` (`:8084`) with a remotely accessible MCP Server (SSE / HTTP) exposing the 7 tools (`get_transit_anomalies`, `get_route_performance`, `get_worker_cluster_status`, `list_failed_analytical_jobs`, `propose_worker_scaling`, `propose_failed_jobs_replay`, `propose_transit_mitigation`). — *[Starter stub only: `/mcp/sse` is non-compliant (drops `SseEmitter`, never delivers JSON-RPC over SSE, returns Java `.toString()` instead of JSON), missing `get_route_performance`, ignores tool arguments `source`/`severity`/`job_ids`]*
+- [ ] **Task 5.2**: Implement `AutonomousTransitOpsAgent` that periodically and on-demand invokes the MCP tools, analyzes transit delays and worker bottlenecks, and creates concrete proposals in `core-management-service`. — *[Starter stub only: no `@Scheduled` autonomous loop, bypasses MCP tools, hardcodes `mcpToolsInvoked`, zero LLM/Gemini integration, treats empty `[]` anomaly list as outage and injects fake anomaly]*
+- [ ] **Task 5.3**: Add OpenAPI endpoints for viewing agent investigation logs and triggering an immediate investigation cycle. — *[Starter stub only: basic `/investigate` and `/runs` endpoints exist in monolithic controller without real reasoning traces or tests]*
 
-### Phase 6: Web Client Dashboard & End-to-End Docker Integration
-- [ ] **Task 6.1**: Build `web-client` (`:3000`) with 4 views:
+### Phase 6: Web Client Dashboard & End-to-End Docker Integration (NOT STARTED — Day-1 starter stub only)
+- [ ] **Task 6.1**: Build `web-client` (`:3000`) with 4 views: — *[Starter stub only: 112-line 4-button JSON dumper in `App.tsx`; none of the 4 required views exist]*
   1. **Live Ingestion & Sources Control** (TfNSW Sydney focus + TfL, HSL, MTA toggles + "Trigger Traffic Burst" button)
   2. **Worker Manager & Scaling Telemetry** (Live worker nodes, heartbeats, queue depth, p50/p95/p99 latency, scale controls)
   3. **Public Transit Analytics** (Sydney/London/Helsinki/NYC delay leaderboards, bunching alerts, speed anomalies)
   4. **AI Agent & MCP Operations Center** (Live agent reasoning trace, MCP tool calls, and Approve/Reject buttons for proposals)
-- [ ] **Task 6.2**: Finalize all Dockerfiles and `docker-compose.yml` so `docker compose up --build` starts the entire distributed platform cleanly.
-- [ ] **Task 6.3**: Run full verification suite and export OpenAPI specs to `docs/api-specs/`.
+- [ ] **Task 6.2**: Finalize all Dockerfiles and `docker-compose.yml` so `docker compose up --build` starts the entire distributed platform cleanly. — *[Unverified: microservices gated behind `profiles: ["full"]`, `core-management-service` missing `WORKER_MANAGER_BASE_URL` env var, full stack never tested with `docker compose up --build`]*
+- [ ] **Task 6.3**: Run full verification suite and export OpenAPI specs to `docs/api-specs/`. — *[Not started: `docs/api-specs/` directory does not exist and `mvn test` currently fails]*
 
 ---
 
-## 4. Verification & Grading Acceptance Criteria
+## 5. Verification & Grading Acceptance Criteria
 
 To guarantee maximum points at the Stage 2 evaluation (65% of the lab grade):
 1. **OpenAPI Compliance**: Every HTTP service (`:8081`, `:8082`, `:8083`, `:8084`, `:8091`) serves a valid OpenAPI 3 specification at `/v3/api-docs` and interactive Swagger UI at `/swagger-ui.html`.
