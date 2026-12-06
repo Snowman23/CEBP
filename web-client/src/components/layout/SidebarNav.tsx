@@ -9,9 +9,9 @@ import {
   FlaskConical,
   LogOut,
   Radio,
-  Server,
-  TrainFront
+  Server
 } from 'lucide-react';
+import appLogo from '../../public_transport_logo_circle.png';
 import { EXTERNAL_DEV_LINKS, MCP_SSE_ENDPOINT_DISPLAY } from '../../api/config';
 import type { AuthOrigin, AuthUser, DataMode, NavView, ServiceHealthMap } from '../../types/cebp';
 
@@ -116,22 +116,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     <aside className="sidebar">
       <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
         <div className="brand-block">
-          <div
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: 9,
-              background: 'var(--citron-dim)',
-              border: '1px solid var(--citron-border)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--citron-text)',
-              flexShrink: 0
-            }}
-          >
-            <TrainFront size={18} />
-          </div>
+          <img
+            src={appLogo}
+            alt="TransitOps logo"
+            className="brand-logo"
+            style={{ width: 38, height: 38, objectFit: 'contain', flexShrink: 0, display: 'block' }}
+          />
           <div>
             <div className="brand-title">TransitOps</div>
             <div className="brand-subtitle">Sydney &amp; Global</div>

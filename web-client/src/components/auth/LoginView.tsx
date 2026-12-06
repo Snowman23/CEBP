@@ -8,9 +8,9 @@ import {
   Mail,
   Moon,
   Sun,
-  TrainFront,
   User
 } from 'lucide-react';
+import appLogo from '../../public_transport_logo_circle.png';
 import {
   DEMO_ACCOUNTS,
   evaluatePasswordStrength,
@@ -150,22 +150,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       <div className="auth-card">
         <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
-          <div
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: 10,
-              background: 'var(--citron-dim)',
-              border: '1px solid var(--citron-border)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--citron-text)',
-              flexShrink: 0
-            }}
-          >
-            <TrainFront size={20} />
-          </div>
+          <img
+            src={appLogo}
+            alt="TransitOps logo"
+            className="brand-logo"
+            style={{ width: 44, height: 44, objectFit: 'contain', flexShrink: 0, display: 'block' }}
+          />
           <div>
             <h1 style={{ fontSize: 18 }}>TransitOps</h1>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>

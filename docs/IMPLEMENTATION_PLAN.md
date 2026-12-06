@@ -330,8 +330,8 @@ After a **30-minute Day-1 kickoff** where the team locks down `common-events` (t
 - [ ] **Task 5.2**: Implement `AutonomousTransitOpsAgent` that periodically and on-demand invokes the MCP tools, analyzes transit delays and worker bottlenecks, and creates concrete proposals in `core-management-service`. — *[Starter stub only: no `@Scheduled` autonomous loop, bypasses MCP tools, hardcodes `mcpToolsInvoked`, zero LLM/Gemini integration, treats empty `[]` anomaly list as outage and injects fake anomaly]*
 - [ ] **Task 5.3**: Add OpenAPI endpoints for viewing agent investigation logs and triggering an immediate investigation cycle. — *[Starter stub only: basic `/investigate` and `/runs` endpoints exist in monolithic controller without real reasoning traces or tests]*
 
-### Phase 6: Web Client Dashboard & End-to-End Docker Integration (NOT STARTED — Day-1 starter stub only)
-- [ ] **Task 6.1**: Build `web-client` (`:3000`) with 4 views: — *[Starter stub only: 112-line 4-button JSON dumper in `App.tsx`; none of the 4 required views exist]*
+### Phase 6: Web Client Dashboard & End-to-End Docker Integration (PARTIAL — `web-client` implemented on `feature/mcp-ai-ui-member4`; full Docker E2E & OpenAPI export pending)
+- [x] **Task 6.1**: Build `web-client` (`:3000`) with 4 views: — *[Implemented & build-verified (`npm run build` passing) on branch `feature/mcp-ai-ui-member4` (`c3224be` + local fixes): all 4 views + Admin Simulation Lab + dual-transport MCP Playground + Vite/Nginx proxy; pending merge to `main` & automated frontend tests]*
   1. **Live Ingestion & Sources Control** (TfNSW Sydney focus + TfL, HSL, MTA toggles + "Trigger Traffic Burst" button)
   2. **Worker Manager & Scaling Telemetry** (Live worker nodes, heartbeats, queue depth, p50/p95/p99 latency, scale controls)
   3. **Public Transit Analytics** (Sydney/London/Helsinki/NYC delay leaderboards, bunching alerts, speed anomalies)

@@ -22,7 +22,9 @@
   - **Member 1 (`core-management-service` `:8081`)**: Substantive implementation (~80–85%: JPA SSOT entities, transactional outbox, TfNSW JSON + deterministic replay, TfL REST, HSL MQTT + rate limiter, proposal execution, 7 test suites) exists on **unmerged** remote branch `origin/feature/core-management-member1` (`6b2d926`); `main` still has only the Day-1 starter stub. Has a scaling response contract mismatch with Member 2 (`"Scaled to "` vs `"Scaled/requested "`) and pending real PostgreSQL/Kafka verification.
   - **Member 2 (`worker-manager-service` `:8082`)**: Merged to `main` (PRs #1 & #2) with all 7 modularized classes, but has critical defects: broken `mvn test`, unwired `JobDispatcher.timedOutJobs()` (dead code), false `DEAD` worker zombies on scale-down, scaling response contract mismatch with Member 1, unbounded `RestTemplate` timeouts on Spring's single-threaded scheduler, discarded registration metadata (`host`, `port`, `capacity`), and missing retry backoff / `replayed=true`.
   - **Member 3 (`analysis-worker` `:8091` + `analytics-results-service` `:8083`)**: **Not started** beyond Day-1 starter stubs (0 commits since Nov 15).
-  - **Member 4 (`mcp-agent-service` `:8084` + `web-client` `:3000`)**: **Not started** beyond Day-1 starter stubs (0 commits since Nov 15; local branch `feature/mcp-ai-ui-member4` has 0 commits ahead of `main`).
+  - **Member 4 (`mcp-agent-service` `:8084` + `web-client` `:3000`)**:
+    - `web-client` (`:3000`): **Implemented & build-verified (`npm run build` passing)** on branch `feature/mcp-ai-ui-member4` (`c3224be` + local fixes for live-mode Admin actions and anomaly MCP prefill). Includes all 4 planned views, Admin Simulation Lab, dual-transport Remote MCP Playground, Vite/Nginx `/proxy/*` routing, and live-first mode with explicit Mock warning. Pending: merge to `main` and automated UI tests.
+    - `mcp-agent-service` (`:8084`): **Not started** beyond Day-1 starter stub (highest grading risk).
 
 ---
 

@@ -77,6 +77,44 @@ function extractParsedContentJson(response: McpJsonRpcResponse | null): unknown 
   return parsedParts.length === 1 ? parsedParts[0] : parsedParts;
 }
 
+function buildTypedArgs(tool: McpToolDefinition, values: Record<string, string>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const props = tool.inputSchema?.properties ?? {};
+  for (const [key, schema] of Object.entries(props)) {
+    const raw = (values[key] ?? '').trim();
+    if (!raw) continue;
+    if (schema.type === 'integer') {
+      const num = Number(raw);
+      if (!Number.isNaN(num)) out[key] = num;
+    } else if (schema.type === 'array') {
+      out[key] = raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    } else {
+      out[key] = raw;
+    }
+  }
+  return out;
+}
+
+function buildDefaultArgs(tool: McpToolDefinition): Record<string, string> {
+  const defaults: Record<string, string> = {};
+  const props = tool.inputSchema?.properties ?? {};
+  for (const [key, schema] of Object.entries(props)) {
+    if (key === 'source') defaults[key] = 'TFNSW';
+    else if (key === 'route_id') defaults[key] = 'T1';
+    else if (key === 'target_workers') defaults[key] = '4';
+    else if (key === 'since_minutes') defaults[key] = '30';
+    else if (key === 'job_ids') defaults[key] = 'job-dlq-7741';
+    else if (key === 'recommended_action') defaults[key] = 'Insert 90s dwell hold at Central Station';
+    else if (key === 'reason') defaults[key] = 'Triggered via TransitOps Remote MCP Playground';
+    else if (schema.type === 'integer') defaults[key] = '30';
+    else defaults[key] = '';
+  }
+  return defaults;
+}
+
 export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
   proposals,
   agentRuns,
@@ -93,86 +131,41 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
 
   const [mcpTools, setMcpTools] = useState<McpToolDefinition[]>(MOCK_MCP_TOOLS);
   const [selectedToolName, setSelectedToolName] = useState<string>(MOCK_MCP_TOOLS[0].name);
-  const [argValues, setArgValues] = useState<Record<string, string>>({});
+  const [argValues, setArgValues] = useState<Record<string, string>>(() => buildDefaultArgs(MOCK_MCP_TOOLS[0]));
   const [rawJsonMode, setRawJsonMode] = useState<boolean>(false);
-  const [rawArgsText, setRawArgsText] = useState<string>('{}');
+  const [rawArgsText, setRawArgsText] = useState<string>(() =>
+    JSON.stringify(buildTypedArgs(MOCK_MCP_TOOLS[0], buildDefaultArgs(MOCK_MCP_TOOLS[0])), null, 2)
+  );
   const [lastRpcRequest, setLastRpcRequest] = useState<Record<string, unknown> | null>(null);
   const [lastRpcResponse, setLastRpcResponse] = useState<McpJsonRpcResponse | null>(null);
   const [showRawEnvelope, setShowRawEnvelope] = useState<boolean>(false);
   const [mcpLoading, setMcpLoading] = useState<boolean>(false);
 
   const lastPrefillIdRef = useRef<number | null>(null);
-  const skipNextDefaultResetRef = useRef<boolean>(false);
 
   const selectedTool = mcpTools.find((t) => t.name === selectedToolName) || mcpTools[0];
 
-  function buildTypedArgs(tool: McpToolDefinition, values: Record<string, string>): Record<string, unknown> {
-    const out: Record<string, unknown> = {};
-    const props = tool.inputSchema?.properties ?? {};
-    for (const [key, schema] of Object.entries(props)) {
-      const raw = (values[key] ?? '').trim();
-      if (!raw) continue;
-      if (schema.type === 'integer') {
-        const num = Number(raw);
-        if (!Number.isNaN(num)) out[key] = num;
-      } else if (schema.type === 'array') {
-        out[key] = raw
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-      } else {
-        out[key] = raw;
-      }
-    }
-    return out;
-  }
-
-  function buildDefaultArgs(tool: McpToolDefinition): Record<string, string> {
-    const defaults: Record<string, string> = {};
-    const props = tool.inputSchema?.properties ?? {};
-    for (const [key, schema] of Object.entries(props)) {
-      if (key === 'source') defaults[key] = 'TFNSW';
-      else if (key === 'route_id') defaults[key] = 'T1';
-      else if (key === 'target_workers') defaults[key] = '4';
-      else if (key === 'since_minutes') defaults[key] = '30';
-      else if (key === 'job_ids') defaults[key] = 'job-dlq-7741';
-      else if (key === 'recommended_action') defaults[key] = 'Insert 90s dwell hold at Central Station';
-      else if (key === 'reason') defaults[key] = 'Triggered via TransitOps Remote MCP Playground';
-      else if (schema.type === 'integer') defaults[key] = '30';
-      else defaults[key] = '';
-    }
-    return defaults;
+  function applyToolSelection(tool: McpToolDefinition, overrideArgs?: Record<string, string>) {
+    const nextArgs = overrideArgs ? { ...buildDefaultArgs(tool), ...overrideArgs } : buildDefaultArgs(tool);
+    setSelectedToolName(tool.name);
+    setArgValues(nextArgs);
+    setRawArgsText(JSON.stringify(buildTypedArgs(tool, nextArgs), null, 2));
   }
 
   useEffect(() => {
     if (!mcpPrefill || mcpPrefill.id === lastPrefillIdRef.current) return;
     lastPrefillIdRef.current = mcpPrefill.id;
     setSubTab('mcp');
-    const targetTool = mcpTools.find((t) => t.name === mcpPrefill.toolName);
-    const mergedArgs = targetTool
-      ? { ...buildDefaultArgs(targetTool), ...mcpPrefill.args }
-      : { ...mcpPrefill.args };
-    skipNextDefaultResetRef.current = true;
-    setSelectedToolName(mcpPrefill.toolName);
-    setArgValues(mergedArgs);
     setRawJsonMode(false);
+    const targetTool = mcpTools.find((t) => t.name === mcpPrefill.toolName);
     if (targetTool) {
-      setRawArgsText(JSON.stringify(buildTypedArgs(targetTool, mergedArgs), null, 2));
+      applyToolSelection(targetTool, mcpPrefill.args);
     } else {
-      setRawArgsText(JSON.stringify(mergedArgs, null, 2));
+      setSelectedToolName(mcpPrefill.toolName);
+      setArgValues({ ...mcpPrefill.args });
+      setRawArgsText(JSON.stringify(mcpPrefill.args, null, 2));
     }
   }, [mcpPrefill, mcpTools]);
-
-  useEffect(() => {
-    if (!selectedTool) return;
-    if (skipNextDefaultResetRef.current) {
-      skipNextDefaultResetRef.current = false;
-      return;
-    }
-    const defaults = buildDefaultArgs(selectedTool);
-    setArgValues(defaults);
-    setRawArgsText(JSON.stringify(buildTypedArgs(selectedTool, defaults), null, 2));
-  }, [selectedToolName, mcpTools]);
 
   async function handleRefreshMcpTools() {
     setMcpLoading(true);
@@ -188,7 +181,7 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
       if (list.length > 0) {
         setMcpTools(list);
         if (!list.some((t) => t.name === selectedToolName)) {
-          setSelectedToolName(list[0].name);
+          applyToolSelection(list[0]);
         }
       }
     } catch (err) {
@@ -622,7 +615,7 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
                     <button
                       key={tool.name}
                       type="button"
-                      onClick={() => setSelectedToolName(tool.name)}
+                      onClick={() => applyToolSelection(tool)}
                       style={{
                         textAlign: 'left',
                         padding: '8px 10px',

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, RefreshCw, Server, Sparkles, X } from 'lucide-react';
-import { createCebpClient, probeAllServices } from './api/cebpClient';
+import { createCebpClient, HttpError, probeAllServices } from './api/cebpClient';
 import { SERVICE_METADATA } from './api/config';
 import { mockEngine } from './api/mockEngine';
 import { clearSession, isAdmin as isAdminRole, loadSession } from './auth/authService';
@@ -364,12 +364,6 @@ export default function App() {
       pushToast('Admin Role Required', 'ochre', 'This simulation or chaos action is restricted to ADMIN.');
       return null;
     }
-    if (mode === 'live' && options?.adminOnly && session?.authOrigin === 'local-mock') {
-      const promptMsg = `Admin action "${label}" in Live mode requires an authenticated backend session from Core (:8081).`;
-      setReauthPrompt(promptMsg);
-      pushToast('Backend Re-Authentication Required', 'ochre', promptMsg);
-      return null;
-    }
     setBusyAction(label);
     try {
       const res = await fn();
@@ -378,7 +372,18 @@ export default function App() {
       return res;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      pushToast(`${label} failed`, 'terracotta', msg);
+      if (
+        mode === 'live' &&
+        session?.authOrigin === 'local-mock' &&
+        err instanceof HttpError &&
+        (err.status === 401 || err.status === 403)
+      ) {
+        const promptMsg = `Backend rejected "${label}" (${err.status}). Sign in against live Core (:8081) to continue.`;
+        setReauthPrompt(promptMsg);
+        pushToast('Live Core Authentication Required', 'ochre', promptMsg);
+      } else {
+        pushToast(`${label} failed`, 'terracotta', msg);
+      }
       return null;
     } finally {
       setBusyAction(null);
