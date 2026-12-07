@@ -9,15 +9,19 @@ import {
   FlaskConical,
   LogOut,
   Radio,
-  Server
+  Server,
+  X
 } from 'lucide-react';
 import appLogo from '../../public_transport_logo_circle.png';
 import { EXTERNAL_DEV_LINKS, MCP_SSE_ENDPOINT_DISPLAY } from '../../api/config';
 import type { AuthOrigin, AuthUser, DataMode, NavView, ServiceHealthMap } from '../../types/cebp';
+import { CopyButton } from '../common/CopyButton';
 
 interface SidebarNavProps {
   activeView: NavView;
   onSelectView: (view: NavView) => void;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
   user: AuthUser;
   authOrigin: AuthOrigin;
   isAdmin: boolean;
@@ -32,6 +36,8 @@ interface SidebarNavProps {
 export const SidebarNav: React.FC<SidebarNavProps> = ({
   activeView,
   onSelectView,
+  mobileOpen = false,
+  onCloseMobile,
   user,
   authOrigin,
   isAdmin,
@@ -65,8 +71,31 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
     };
   }, [docsOpen]);
 
+  useEffect(() => {
+    if (!mobileOpen) return undefined;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !docsOpen) {
+        onCloseMobile?.();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [mobileOpen, docsOpen, onCloseMobile]);
+
   const healthList = Object.values(serviceHealth);
-  const readyCount = healthList.filter((s) => s.status !== 'offline').length;
+  const readyCount = healthList.filter((s) => s.status === 'online' || s.status === 'mock').length;
+  const hasOffline = healthList.some((s) => s.status === 'offline');
+  const hasChecking = healthList.some((s) => s.status === 'checking');
+  const summaryDotStatus =
+    mode === 'mock'
+      ? 'mock'
+      : hasOffline
+        ? 'offline'
+        : hasChecking
+          ? 'checking'
+          : readyCount === healthList.length
+            ? 'online'
+            : 'offline';
 
   const navItems: Array<{
     id: NavView;
@@ -113,29 +142,50 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   ];
 
   return (
-    <aside className="sidebar">
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
-        <div className="brand-block">
-          <img
-            src={appLogo}
-            alt="TransitOps logo"
-            className="brand-logo"
-            style={{ width: 38, height: 38, objectFit: 'contain', flexShrink: 0, display: 'block' }}
-          />
-          <div>
-            <div className="brand-title">TransitOps</div>
-            <div className="brand-subtitle">Sydney &amp; Global</div>
+    <>
+      {mobileOpen && (
+        <div
+          className="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => onCloseMobile?.()}
+        />
+      )}
+      <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
+        <div className="sidebar-top">
+          <div className="brand-block">
+            <img
+              src={appLogo}
+              alt="TransitOps logo"
+              className="brand-logo"
+              style={{ width: 38, height: 38, objectFit: 'contain', flexShrink: 0, display: 'block' }}
+            />
+            <div style={{ minWidth: 0 }}>
+              <div className="brand-title">TransitOps</div>
+              <div className="brand-subtitle">Sydney &amp; Global</div>
+            </div>
+            {onCloseMobile && (
+              <button
+                type="button"
+                className="icon-btn sidebar-close-btn"
+                onClick={onCloseMobile}
+                aria-label="Close navigation menu"
+                title="Close navigation menu"
+                style={{ marginLeft: 'auto', padding: 6 }}
+              >
+                <X size={15} />
+              </button>
+            )}
           </div>
-        </div>
 
-        <nav className="nav-list" aria-label="Main navigation">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-item ${activeView === item.id ? 'active' : ''}`}
-              onClick={() => onSelectView(item.id)}
-            >
+          <nav className="nav-list" aria-label="Main navigation">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`nav-item ${activeView === item.id ? 'active' : ''}`}
+                aria-current={activeView === item.id ? 'page' : undefined}
+                onClick={() => onSelectView(item.id)}
+              >
               <span className="nav-item-left">
                 {item.icon}
                 <span>{item.label}</span>
@@ -216,7 +266,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             aria-expanded={docsOpen}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-              <span className={`dot ${mode === 'mock' ? 'mock' : readyCount === healthList.length ? 'online' : 'offline'}`} />
+              <span className={`dot ${summaryDotStatus}`} />
               <Server size={13} />
               <span>Services &amp; Docs</span>
             </span>
@@ -246,8 +296,18 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                       <span className={`dot ${svc.status}`} />
                       <span>{svc.label}</span>
                     </span>
-                    <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      :{svc.port}
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 11,
+                        color: 'var(--text-muted)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6
+                      }}
+                    >
+                      {svc.latencyMs !== null ? <span>{svc.latencyMs}ms</span> : null}
+                      <span>:{svc.port}</span>
                     </span>
                   </div>
                 ))}
@@ -261,7 +321,24 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                   border: '1px solid var(--citron-border)'
                 }}
               >
-                <div style={{ fontSize: 10, color: 'var(--citron-text)', fontWeight: 700 }}>MCP SSE ENDPOINT</div>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    marginBottom: 4
+                  }}
+                >
+                  <span style={{ fontSize: 10, color: 'var(--citron-text)', fontWeight: 700 }}>
+                    MCP SSE ENDPOINT
+                  </span>
+                  <CopyButton
+                    text={MCP_SSE_ENDPOINT_DISPLAY}
+                    label="Copy"
+                    title="Copy MCP SSE endpoint URL"
+                  />
+                </div>
                 <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)', wordBreak: 'break-all' }}>
                   {MCP_SSE_ENDPOINT_DISPLAY}
                 </div>
@@ -282,6 +359,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           )}
         </div>
       </div>
-    </aside>
+      </aside>
+    </>
   );
 };

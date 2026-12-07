@@ -34,6 +34,24 @@ export interface IngestStatusDto {
   hslRateLimit?: number | null;
 }
 
+export interface SourceDiagnosticsDto {
+  source: TransitSource;
+  lastError: string | null;
+  lastAttemptAt: string | null;
+  nextAttemptAt: string | null;
+  consecutiveFailures: number;
+  eventsPerSecondLastMinute: number;
+  rateLimit: number | null;
+  mqttDroppedThisProcess: number | null;
+}
+
+export interface PendingOutboxEventDto {
+  eventId: string;
+  attempts: number;
+  nextAttemptAt: string | null;
+  lastError: string | null;
+}
+
 export interface ProposalExecutionDto {
   proposalId: string;
   status?: string;
@@ -190,6 +208,7 @@ export interface AgentInvestigationRun {
 export interface McpToolProperty {
   type: string;
   description?: string;
+  enum?: string[];
 }
 
 export interface McpToolDefinition {
@@ -238,11 +257,13 @@ export interface AuthSession {
 
 export type ServiceKey = 'core' | 'workerManager' | 'results' | 'mcpAgent' | 'workerPool';
 
+export type SseStatus = 'connected' | 'connecting' | 'simulated' | 'paused' | 'error';
+
 export interface ServiceHealthItem {
   key: ServiceKey;
   label: string;
   port: number;
-  status: 'online' | 'offline' | 'mock';
+  status: 'online' | 'offline' | 'mock' | 'checking';
   latencyMs: number | null;
 }
 

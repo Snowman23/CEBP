@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -8,31 +8,36 @@ import {
   Play,
   RefreshCw,
   Terminal,
-  Wrench,
   X
 } from 'lucide-react';
-import { MCP_SSE_ENDPOINT_DISPLAY } from '../../api/config';
-import { MOCK_MCP_TOOLS } from '../../api/mockEngine';
 import type {
   AgentInvestigationRun,
+  DataMode,
   McpJsonRpcResponse,
   McpPrefillRequest,
-  McpToolDefinition,
   OperationalProposalDto,
   ProposalExecutionDto,
   ProposalStatus
 } from '../../types/cebp';
 import {
-  formatRelativeAge,
   formatTimeShort,
   proposalStatusBadgeClass
 } from '../../utils/formatters';
+import { ConfirmActionButton } from '../common/ConfirmActionButton';
+import { RelativeAge } from '../common/RelativeAge';
+import { McpPlaygroundPanel } from './McpPlaygroundPanel';
 
 interface AiAgentMcpViewProps {
+  mode?: DataMode;
+  isOffline?: boolean;
+  coreOffline?: boolean;
+  isLoading?: boolean;
+  liveDlqJobIds?: string[];
+  nowMs?: number;
   proposals: OperationalProposalDto[];
   agentRuns: AgentInvestigationRun[];
-  onRunInvestigation: () => Promise<void>;
-  onUpdateProposalStatus: (proposalId: string, status: ProposalStatus) => Promise<void>;
+  onRunInvestigation: () => Promise<boolean | void>;
+  onUpdateProposalStatus: (proposalId: string, status: ProposalStatus) => Promise<boolean | void>;
   onFetchProposalExecution: (proposalId: string) => Promise<ProposalExecutionDto | null>;
   onCallMcpJsonRpc: (payload: Record<string, unknown>) => Promise<McpJsonRpcResponse>;
   mcpPrefill?: McpPrefillRequest | null;
@@ -50,72 +55,13 @@ interface ExecutionState {
   error?: string;
 }
 
-function extractParsedContentJson(response: McpJsonRpcResponse | null): unknown | null {
-  if (!response?.result) return null;
-  const content = response.result.content;
-  if (!Array.isArray(content)) return null;
-
-  const parsedParts: unknown[] = [];
-  for (const item of content) {
-    if (
-      item &&
-      typeof item === 'object' &&
-      (item as Record<string, unknown>).type === 'text' &&
-      typeof (item as Record<string, unknown>).text === 'string'
-    ) {
-      const rawText = ((item as Record<string, unknown>).text as string).trim();
-      if (!rawText) continue;
-      try {
-        parsedParts.push(JSON.parse(rawText));
-      } catch {
-        // not valid JSON text
-      }
-    }
-  }
-
-  if (parsedParts.length === 0) return null;
-  return parsedParts.length === 1 ? parsedParts[0] : parsedParts;
-}
-
-function buildTypedArgs(tool: McpToolDefinition, values: Record<string, string>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  const props = tool.inputSchema?.properties ?? {};
-  for (const [key, schema] of Object.entries(props)) {
-    const raw = (values[key] ?? '').trim();
-    if (!raw) continue;
-    if (schema.type === 'integer') {
-      const num = Number(raw);
-      if (!Number.isNaN(num)) out[key] = num;
-    } else if (schema.type === 'array') {
-      out[key] = raw
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-    } else {
-      out[key] = raw;
-    }
-  }
-  return out;
-}
-
-function buildDefaultArgs(tool: McpToolDefinition): Record<string, string> {
-  const defaults: Record<string, string> = {};
-  const props = tool.inputSchema?.properties ?? {};
-  for (const [key, schema] of Object.entries(props)) {
-    if (key === 'source') defaults[key] = 'TFNSW';
-    else if (key === 'route_id') defaults[key] = 'T1';
-    else if (key === 'target_workers') defaults[key] = '4';
-    else if (key === 'since_minutes') defaults[key] = '30';
-    else if (key === 'job_ids') defaults[key] = 'job-dlq-7741';
-    else if (key === 'recommended_action') defaults[key] = 'Insert 90s dwell hold at Central Station';
-    else if (key === 'reason') defaults[key] = 'Triggered via TransitOps Remote MCP Playground';
-    else if (schema.type === 'integer') defaults[key] = '30';
-    else defaults[key] = '';
-  }
-  return defaults;
-}
-
 export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
+  mode = 'live',
+  isOffline = false,
+  coreOffline = false,
+  isLoading = false,
+  liveDlqJobIds,
+  nowMs,
   proposals,
   agentRuns,
   onRunInvestigation,
@@ -128,102 +74,34 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
   const [subTab, setSubTab] = useState<AgentSubTab>('ops');
   const [proposalFilter, setProposalFilter] = useState<ProposalFilter>('ALL');
   const [executionMap, setExecutionMap] = useState<Record<string, ExecutionState>>({});
-
-  const [mcpTools, setMcpTools] = useState<McpToolDefinition[]>(MOCK_MCP_TOOLS);
-  const [selectedToolName, setSelectedToolName] = useState<string>(MOCK_MCP_TOOLS[0].name);
-  const [argValues, setArgValues] = useState<Record<string, string>>(() => buildDefaultArgs(MOCK_MCP_TOOLS[0]));
-  const [rawJsonMode, setRawJsonMode] = useState<boolean>(false);
-  const [rawArgsText, setRawArgsText] = useState<string>(() =>
-    JSON.stringify(buildTypedArgs(MOCK_MCP_TOOLS[0], buildDefaultArgs(MOCK_MCP_TOOLS[0])), null, 2)
-  );
-  const [lastRpcRequest, setLastRpcRequest] = useState<Record<string, unknown> | null>(null);
-  const [lastRpcResponse, setLastRpcResponse] = useState<McpJsonRpcResponse | null>(null);
-  const [showRawEnvelope, setShowRawEnvelope] = useState<boolean>(false);
-  const [mcpLoading, setMcpLoading] = useState<boolean>(false);
-
   const lastPrefillIdRef = useRef<number | null>(null);
-
-  const selectedTool = mcpTools.find((t) => t.name === selectedToolName) || mcpTools[0];
-
-  function applyToolSelection(tool: McpToolDefinition, overrideArgs?: Record<string, string>) {
-    const nextArgs = overrideArgs ? { ...buildDefaultArgs(tool), ...overrideArgs } : buildDefaultArgs(tool);
-    setSelectedToolName(tool.name);
-    setArgValues(nextArgs);
-    setRawArgsText(JSON.stringify(buildTypedArgs(tool, nextArgs), null, 2));
-  }
+  const opsTabRef = useRef<HTMLButtonElement | null>(null);
+  const mcpTabRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!mcpPrefill || mcpPrefill.id === lastPrefillIdRef.current) return;
     lastPrefillIdRef.current = mcpPrefill.id;
     setSubTab('mcp');
-    setRawJsonMode(false);
-    const targetTool = mcpTools.find((t) => t.name === mcpPrefill.toolName);
-    if (targetTool) {
-      applyToolSelection(targetTool, mcpPrefill.args);
+  }, [mcpPrefill]);
+
+  function handleTabKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') {
+      return;
+    }
+    e.preventDefault();
+    const nextTab: AgentSubTab =
+      e.key === 'Home'
+        ? 'ops'
+        : e.key === 'End'
+          ? 'mcp'
+          : subTab === 'ops'
+            ? 'mcp'
+            : 'ops';
+    setSubTab(nextTab);
+    if (nextTab === 'ops') {
+      opsTabRef.current?.focus();
     } else {
-      setSelectedToolName(mcpPrefill.toolName);
-      setArgValues({ ...mcpPrefill.args });
-      setRawArgsText(JSON.stringify(mcpPrefill.args, null, 2));
-    }
-  }, [mcpPrefill, mcpTools]);
-
-  async function handleRefreshMcpTools() {
-    setMcpLoading(true);
-    try {
-      const initReq = { jsonrpc: '2.0', id: Date.now(), method: 'initialize', params: {} };
-      await onCallMcpJsonRpc(initReq);
-      const listReq = { jsonrpc: '2.0', id: Date.now() + 1, method: 'tools/list', params: {} };
-      setLastRpcRequest(listReq);
-      const res = await onCallMcpJsonRpc(listReq);
-      setLastRpcResponse(res);
-      setShowRawEnvelope(false);
-      const list = (res.result?.tools as McpToolDefinition[] | undefined) ?? [];
-      if (list.length > 0) {
-        setMcpTools(list);
-        if (!list.some((t) => t.name === selectedToolName)) {
-          applyToolSelection(list[0]);
-        }
-      }
-    } catch (err) {
-      setLastRpcResponse({
-        jsonrpc: '2.0',
-        id: Date.now(),
-        error: { message: err instanceof Error ? err.message : String(err) }
-      });
-    } finally {
-      setMcpLoading(false);
-    }
-  }
-
-  async function handleInvokeSelectedTool() {
-    if (!selectedTool) return;
-    setMcpLoading(true);
-    try {
-      const args = rawJsonMode
-        ? (JSON.parse(rawArgsText || '{}') as Record<string, unknown>)
-        : buildTypedArgs(selectedTool, argValues);
-
-      const rpcReq = {
-        jsonrpc: '2.0',
-        id: Date.now(),
-        method: 'tools/call',
-        params: {
-          name: selectedTool.name,
-          arguments: args
-        }
-      };
-      setLastRpcRequest(rpcReq);
-      const res = await onCallMcpJsonRpc(rpcReq);
-      setLastRpcResponse(res);
-      setShowRawEnvelope(false);
-    } catch (err) {
-      setLastRpcResponse({
-        jsonrpc: '2.0',
-        id: Date.now(),
-        error: { message: err instanceof Error ? err.message : String(err) }
-      });
-    } finally {
-      setMcpLoading(false);
+      mcpTabRef.current?.focus();
     }
   }
 
@@ -278,26 +156,37 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
   const approvedCount = proposals.filter((p) => p.status === 'APPROVED' || p.status === 'EXECUTED').length;
   const rejectedCount = proposals.filter((p) => p.status === 'REJECTED').length;
 
-  const parsedContentJson = useMemo(() => extractParsedContentJson(lastRpcResponse), [lastRpcResponse]);
-  const rpcErrorObj = lastRpcResponse?.error as Record<string, unknown> | undefined;
-
   return (
     <>
       {/* Sub-tab switcher */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <div className="subtabs">
+        <div className="subtabs" role="tablist" aria-label="AI Agent and MCP views">
           <button
+            ref={opsTabRef}
+            id="agent-tab-ops"
             type="button"
+            role="tab"
+            aria-selected={subTab === 'ops'}
+            aria-controls="agent-panel-ops"
+            tabIndex={subTab === 'ops' ? 0 : -1}
             className={`subtab-btn ${subTab === 'ops' ? 'active' : ''}`}
             onClick={() => setSubTab('ops')}
+            onKeyDown={handleTabKeyDown}
           >
             <Bot size={15} /> Proposals &amp; Agent
             {pendingCount > 0 && <span className="nav-badge">{pendingCount}</span>}
           </button>
           <button
+            ref={mcpTabRef}
+            id="agent-tab-mcp"
             type="button"
+            role="tab"
+            aria-selected={subTab === 'mcp'}
+            aria-controls="agent-panel-mcp"
+            tabIndex={subTab === 'mcp' ? 0 : -1}
             className={`subtab-btn ${subTab === 'mcp' ? 'active' : ''}`}
             onClick={() => setSubTab('mcp')}
+            onKeyDown={handleTabKeyDown}
           >
             <Terminal size={15} /> Remote MCP Playground
           </button>
@@ -306,22 +195,35 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
         <button
           type="button"
           className="btn btn-primary btn-sm"
-          disabled={busyAction !== null}
+          disabled={busyAction !== null || isOffline}
+          title={isOffline ? 'MCP AI Agent (:8084) is offline' : 'Trigger an autonomous MCP investigation'}
           onClick={() => void onRunInvestigation()}
         >
-          <Play size={13} /> Run AI Investigation
+          {busyAction === 'AI Investigation' ? (
+            <>
+              <RefreshCw size={13} className="spin" /> Investigating...
+            </>
+          ) : (
+            <>
+              <Play size={13} /> Run AI Investigation
+            </>
+          )}
         </button>
       </div>
 
-      {subTab === 'ops' ? (
-        <section className="grid-aside">
+      <div id="agent-panel-ops" role="tabpanel" aria-labelledby="agent-tab-ops" hidden={subTab !== 'ops'}>
+        <section className="grid-aside" style={{ alignItems: 'start' }}>
           {/* Operational Proposals Queue */}
           <div className="card">
             <div className="card-header">
-              <div className="card-title">Operational Proposals (:8081)</div>
+              <div className="card-title">
+                Operational Proposals (:8081)
+                {coreOffline && <span className="badge badge-terracotta">OFFLINE</span>}
+              </div>
               <div className="pill-row">
                 <button
                   type="button"
+                  aria-pressed={proposalFilter === 'ALL'}
                   className={`pill-btn ${proposalFilter === 'ALL' ? 'active' : ''}`}
                   onClick={() => setProposalFilter('ALL')}
                 >
@@ -329,6 +231,7 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={proposalFilter === 'PENDING'}
                   className={`pill-btn ${proposalFilter === 'PENDING' ? 'active' : ''}`}
                   onClick={() => setProposalFilter('PENDING')}
                 >
@@ -336,6 +239,7 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={proposalFilter === 'APPROVED_EXECUTED'}
                   className={`pill-btn ${proposalFilter === 'APPROVED_EXECUTED' ? 'active' : ''}`}
                   onClick={() => setProposalFilter('APPROVED_EXECUTED')}
                 >
@@ -343,6 +247,7 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={proposalFilter === 'REJECTED'}
                   className={`pill-btn ${proposalFilter === 'REJECTED' ? 'active' : ''}`}
                   onClick={() => setProposalFilter('REJECTED')}
                 >
@@ -382,7 +287,7 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
                         )}
                       </div>
                       <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {formatRelativeAge(p.createdAt)}
+                        <RelativeAge iso={p.createdAt} nowMs={nowMs} />
                       </span>
                     </div>
 
@@ -428,29 +333,47 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
                       <span className="mono">By: {p.createdByAgent || 'AutonomousTransitOpsAgent'}</span>
                       {p.resolvedAt && (
                         <span className="mono">
-                          Resolved: {formatTimeShort(p.resolvedAt)} ({formatRelativeAge(p.resolvedAt)})
+                          Resolved: {formatTimeShort(p.resolvedAt)} (<RelativeAge iso={p.resolvedAt} nowMs={nowMs} />)
                         </span>
                       )}
                     </div>
 
                     {p.status === 'PENDING' && (
                       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 10 }}>
-                        <button
-                          type="button"
+                        <ConfirmActionButton
+                          label={
+                            <>
+                              <Check size={13} /> Approve
+                            </>
+                          }
+                          confirmLabel={
+                            <>
+                              <Check size={13} /> Confirm Approve?
+                            </>
+                          }
                           className="btn btn-moss btn-sm"
+                          confirmClassName="btn btn-primary btn-sm"
                           disabled={busyAction !== null}
-                          onClick={() => void onUpdateProposalStatus(p.proposalId, 'APPROVED')}
-                        >
-                          <Check size={13} /> Approve
-                        </button>
-                        <button
-                          type="button"
+                          title="Approve and execute this operational proposal"
+                          onConfirm={() => onUpdateProposalStatus(p.proposalId, 'APPROVED')}
+                        />
+                        <ConfirmActionButton
+                          label={
+                            <>
+                              <X size={13} /> Reject
+                            </>
+                          }
+                          confirmLabel={
+                            <>
+                              <X size={13} /> Confirm Reject?
+                            </>
+                          }
                           className="btn btn-danger btn-sm"
+                          confirmClassName="btn btn-primary btn-sm"
                           disabled={busyAction !== null}
-                          onClick={() => void onUpdateProposalStatus(p.proposalId, 'REJECTED')}
-                        >
-                          <X size={13} /> Reject
-                        </button>
+                          title="Reject this operational proposal"
+                          onConfirm={() => onUpdateProposalStatus(p.proposalId, 'REJECTED')}
+                        />
                       </div>
                     )}
 
@@ -496,9 +419,12 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
                                       {execState.data.maxAttempts ? `/${execState.data.maxAttempts}` : ''}
                                     </strong>
                                   </span>
-                                  {execState.data.executedAt && (
-                                    <span>Executed: {formatTimeShort(execState.data.executedAt)}</span>
-                                  )}
+                                  {execState.data.executedAt &&
+                                    (!p.resolvedAt ||
+                                      (execState.data.executedAt !== p.resolvedAt &&
+                                        formatTimeShort(execState.data.executedAt) !== formatTimeShort(p.resolvedAt))) && (
+                                      <span>Executed: {formatTimeShort(execState.data.executedAt)}</span>
+                                    )}
                                   {execState.data.nextAttemptAt && (
                                     <span style={{ color: 'var(--ochre-text)' }}>
                                       Next Attempt: {formatTimeShort(execState.data.nextAttemptAt)}
@@ -520,7 +446,13 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
                 );
               })}
               {filteredProposals.length === 0 && (
-                <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>No proposals in this filter.</div>
+                <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                  {isLoading && proposals.length === 0
+                    ? 'Connecting to Core (:8081)...'
+                    : coreOffline && proposals.length === 0
+                      ? 'Core Management (:8081) is offline — unable to load operational proposals.'
+                      : 'No proposals in this filter.'}
+                </div>
               )}
             </div>
           </div>
@@ -529,7 +461,17 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
           <div className="card">
             <div className="card-header">
               <div className="card-title">Agent Investigation Log (:8084)</div>
+              {isOffline && <span className="badge badge-terracotta">OFFLINE</span>}
             </div>
+
+            {isOffline && (
+              <div className="auth-error" role="status" style={{ marginBottom: 10 }}>
+                <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+                <div>
+                  MCP AI Agent (:8084) is unreachable. Live investigations and agent run traces will resume once the service reconnects.
+                </div>
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 560, overflowY: 'auto' }}>
               {agentRuns.map((run) => (
@@ -577,213 +519,28 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
                   )}
                 </div>
               ))}
-              {agentRuns.length === 0 && (
+              {agentRuns.length === 0 && !isOffline && (
                 <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                  No investigation runs recorded yet.
+                  {isLoading
+                    ? 'Connecting to MCP AI Agent (:8084)...'
+                    : 'No investigation runs recorded yet.'}
                 </div>
               )}
             </div>
           </div>
         </section>
-      ) : (
-        /* Remote MCP Playground */
-        <section className="card">
-          <div className="card-header">
-            <div>
-              <div className="card-title">Remote MCP Server (JSON-RPC 2.0)</div>
-              <div className="card-desc">
-                SSE: <code className="mono">{MCP_SSE_ENDPOINT_DISPLAY}</code> · POST <code className="mono">/mcp/message</code>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="btn btn-moss btn-sm"
-              disabled={mcpLoading}
-              onClick={() => void handleRefreshMcpTools()}
-            >
-              <RefreshCw size={13} /> Discover Tools ({mcpTools.length})
-            </button>
-          </div>
+      </div>
 
-          <div className="grid-aside">
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))', gap: 8 }}>
-                {mcpTools.map((tool) => {
-                  const isPropose = tool.name.startsWith('propose_');
-                  const active = selectedTool?.name === tool.name;
-                  return (
-                    <button
-                      key={tool.name}
-                      type="button"
-                      onClick={() => applyToolSelection(tool)}
-                      style={{
-                        textAlign: 'left',
-                        padding: '8px 10px',
-                        borderRadius: 'var(--radius-sm)',
-                        background: active ? 'var(--bg-elevated)' : 'var(--bg-inset)',
-                        border: `1px solid ${active ? 'var(--citron-border)' : 'var(--border-subtle)'}`,
-                        cursor: 'pointer',
-                        color: 'inherit'
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 3 }}>
-                        <span className={`badge ${isPropose ? 'badge-citron' : 'badge-moss'}`} style={{ fontSize: 9.5 }}>
-                          {isPropose ? 'PROPOSE' : 'READ'}
-                        </span>
-                        <Wrench size={11} color="var(--text-muted)" />
-                      </div>
-                      <div className="mono" style={{ fontSize: 11.5, fontWeight: 600 }}>
-                        {tool.name}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {selectedTool && (
-                <div
-                  style={{
-                    background: 'var(--bg-inset)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 'var(--radius-md)',
-                    padding: 13
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                    <span className="mono" style={{ fontWeight: 700, color: 'var(--citron-text)' }}>
-                      {selectedTool.name}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => {
-                        if (!rawJsonMode) {
-                          setRawArgsText(JSON.stringify(buildTypedArgs(selectedTool, argValues), null, 2));
-                        }
-                        setRawJsonMode((v) => !v);
-                      }}
-                    >
-                      {rawJsonMode ? 'Form' : 'Raw JSON'}
-                    </button>
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10 }}>
-                    {selectedTool.description}
-                  </div>
-
-                  {rawJsonMode ? (
-                    <textarea
-                      className="textarea mono"
-                      rows={5}
-                      style={{ width: '100%' }}
-                      value={rawArgsText}
-                      onChange={(e) => setRawArgsText(e.target.value)}
-                    />
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {Object.entries(selectedTool.inputSchema?.properties ?? {}).length === 0 && (
-                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No parameters required.</div>
-                      )}
-                      {Object.entries(selectedTool.inputSchema?.properties ?? {}).map(([key, schema]) => {
-                        const required = selectedTool.inputSchema?.required?.includes(key);
-                        return (
-                          <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                            <span style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between' }}>
-                              <span className="mono" style={{ fontWeight: 600 }}>
-                                {key}
-                                {required && <span style={{ color: 'var(--citron-text)' }}> *</span>}
-                              </span>
-                              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                                {schema.type}
-                              </span>
-                            </span>
-                            <input
-                              type="text"
-                              className="input mono"
-                              value={argValues[key] ?? ''}
-                              onChange={(e) => setArgValues((prev) => ({ ...prev, [key]: e.target.value }))}
-                              placeholder={schema.description || key}
-                            />
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  <div style={{ marginTop: 12, display: 'flex', justifyContent: 'flex-end' }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={mcpLoading}
-                      onClick={() => void handleInvokeSelectedTool()}
-                    >
-                      <Play size={13} /> Invoke tools/call
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', marginBottom: 4 }}>
-                  REQUEST PAYLOAD
-                </div>
-                <pre className="json-box" style={{ maxHeight: 150 }}>
-                  {lastRpcRequest ? JSON.stringify(lastRpcRequest, null, 2) : '// Select a tool and invoke tools/call'}
-                </pre>
-              </div>
-              <div>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    marginBottom: 4
-                  }}
-                >
-                  <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)' }}>
-                    MCP RESPONSE {parsedContentJson !== null && !showRawEnvelope ? '(PARSED CONTENT)' : ''}
-                  </span>
-                  {parsedContentJson !== null && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ padding: '2px 8px', fontSize: 11 }}
-                      onClick={() => setShowRawEnvelope((v) => !v)}
-                    >
-                      {showRawEnvelope ? 'Show Parsed JSON' : 'Show Raw Envelope'}
-                    </button>
-                  )}
-                </div>
-
-                {rpcErrorObj && (
-                  <div className="auth-error" role="alert" style={{ marginBottom: 8 }}>
-                    <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
-                    <div>
-                      <div className="mono" style={{ fontWeight: 700, fontSize: 12 }}>
-                        JSON-RPC Error
-                        {rpcErrorObj.code !== undefined ? ` (code ${String(rpcErrorObj.code)})` : ''}
-                      </div>
-                      <div style={{ fontSize: 12.5, marginTop: 2 }}>
-                        {String(rpcErrorObj.message ?? 'Unknown JSON-RPC error')}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                <pre className="json-box" style={{ maxHeight: 260 }}>
-                  {lastRpcResponse
-                    ? parsedContentJson !== null && !showRawEnvelope
-                      ? JSON.stringify(parsedContentJson, null, 2)
-                      : JSON.stringify(lastRpcResponse, null, 2)
-                    : '// Response via /mcp/sse or /mcp/message'}
-                </pre>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
+      <div id="agent-panel-mcp" role="tabpanel" aria-labelledby="agent-tab-mcp" hidden={subTab !== 'mcp'}>
+        <McpPlaygroundPanel
+          mode={mode}
+          isOffline={isOffline}
+          isActive={subTab === 'mcp'}
+          liveDlqJobIds={liveDlqJobIds}
+          mcpPrefill={mcpPrefill}
+          onCallMcpJsonRpc={onCallMcpJsonRpc}
+        />
+      </div>
     </>
   );
 };

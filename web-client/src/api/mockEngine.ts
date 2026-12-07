@@ -1,3 +1,4 @@
+import { MOCK_MCP_TOOLS } from './mcpToolDefaults';
 import type {
   AgentInvestigationRun,
   AnomalySeverity,
@@ -6,11 +7,12 @@ import type {
   FailedJobDto,
   IngestStatusDto,
   McpJsonRpcResponse,
-  McpToolDefinition,
   OperationalProposalDto,
+  PendingOutboxEventDto,
   ProposalExecutionDto,
   ProposalStatus,
   RouteAnalyticsSummaryDto,
+  SourceDiagnosticsDto,
   SourceStatusDto,
   TransitAnomalyDto,
   TransitOverviewDto,
@@ -20,6 +22,8 @@ import type {
   WorkerPoolSnapshot,
   WorkerStatus
 } from '../types/cebp';
+
+export { MOCK_MCP_TOOLS };
 
 function minutesAgoIso(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
@@ -38,95 +42,6 @@ function computeHealthStatus(avgDelay: number): string {
   if (avgDelay > 150) return 'MODERATE_DELAY';
   return 'HEALTHY';
 }
-
-export const MOCK_MCP_TOOLS: McpToolDefinition[] = [
-  {
-    name: 'get_transit_anomalies',
-    description:
-      '[READ TOOL] Fetch recent public transit delays, vehicle bunching, and speed anomalies from Analytics Results Service',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        source: { type: 'string', description: 'Optional: TFNSW, TFL, HSL, MTA' },
-        severity: { type: 'string', description: 'Optional: LOW, MEDIUM, HIGH, CRITICAL' },
-        since_minutes: { type: 'integer', description: 'Lookback window in minutes (default 30)' }
-      }
-    }
-  },
-  {
-    name: 'get_route_performance',
-    description:
-      '[READ TOOL] Fetch detailed punctuality, mean/p95 delay, vehicle count, and health status for a specific route',
-    inputSchema: {
-      type: 'object',
-      required: ['source', 'route_id'],
-      properties: {
-        source: { type: 'string', description: 'TFNSW, TFL, HSL, or MTA' },
-        route_id: { type: 'string', description: 'e.g., T1, 333, Central, TRAM-4' }
-      }
-    }
-  },
-  {
-    name: 'get_worker_cluster_status',
-    description:
-      '[READ TOOL] Fetch active/dead workers, waiting task queue depth, p50/p95/p99 latency, and throughput from Worker Manager',
-    inputSchema: {
-      type: 'object',
-      properties: {}
-    }
-  },
-  {
-    name: 'list_failed_analytical_jobs',
-    description:
-      '[READ TOOL] List failed/DLQ analytical jobs with error reasons and attempt counts from Worker Manager',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        since_minutes: { type: 'integer', description: 'Lookback window in minutes' }
-      }
-    }
-  },
-  {
-    name: 'propose_worker_scaling',
-    description:
-      '[PROPOSE CHANGE TOOL] Propose scaling the Analysis Worker pool up or down based on queue lag or p95 latency',
-    inputSchema: {
-      type: 'object',
-      required: ['target_workers', 'reason'],
-      properties: {
-        target_workers: { type: 'integer', description: 'Target number of virtual workers (1..8)' },
-        reason: { type: 'string', description: 'Justification citing queue depth or latency' }
-      }
-    }
-  },
-  {
-    name: 'propose_failed_jobs_replay',
-    description: '[PROPOSE CHANGE TOOL] Propose replaying failed analytical jobs from the Dead-Letter Queue',
-    inputSchema: {
-      type: 'object',
-      required: ['job_ids', 'reason'],
-      properties: {
-        job_ids: { type: 'array', description: 'Comma-separated or JSON array of DLQ job IDs' },
-        reason: { type: 'string', description: 'Operational reason for replay' }
-      }
-    }
-  },
-  {
-    name: 'propose_transit_mitigation',
-    description:
-      '[PROPOSE CHANGE TOOL] Propose an operational transit mitigation (headway hold or express dispatch on delayed routes)',
-    inputSchema: {
-      type: 'object',
-      required: ['source', 'route_id', 'recommended_action', 'reason'],
-      properties: {
-        source: { type: 'string', description: 'TFNSW, TFL, HSL, or MTA' },
-        route_id: { type: 'string', description: 'Affected route identifier (e.g. T1, 333)' },
-        recommended_action: { type: 'string', description: 'Mitigation measure to apply' },
-        reason: { type: 'string', description: 'Observed delay or bunching evidence' }
-      }
-    }
-  }
-];
 
 class MockSimulationEngine {
   private sources: SourceStatusDto[];
@@ -672,6 +587,41 @@ class MockSimulationEngine {
     };
   }
 
+  getSourceDiagnostics(source: TransitSource): SourceDiagnosticsDto {
+    const src = this.sources.find((s) => s.source === source);
+    const ratePerSec =
+      source === 'HSL' && src?.enabled
+        ? Number(Math.min(this.hslRateLimit, Math.max(1.2, this.hslRateLimit * 0.42)).toFixed(1))
+        : src?.enabled
+          ? source === 'TFNSW'
+            ? 1.8
+            : 0.9
+          : 0;
+    return {
+      source,
+      lastError: null,
+      lastAttemptAt: src?.lastEventAt ?? new Date().toISOString(),
+      nextAttemptAt: null,
+      consecutiveFailures: 0,
+      eventsPerSecondLastMinute: ratePerSec,
+      rateLimit: source === 'HSL' ? this.hslRateLimit : null,
+      mqttDroppedThisProcess: source === 'HSL' ? 0 : null
+    };
+  }
+
+  pollSource(source: TransitSource): SourceStatusDto[] {
+    const found = this.sources.find((s) => s.source === source);
+    if (found && found.enabled) {
+      found.ingestedEventsCount += source === 'TFNSW' ? 18 : 12;
+      found.lastEventAt = new Date().toISOString();
+    }
+    return this.getSources();
+  }
+
+  getPendingOutbox(): PendingOutboxEventDto[] {
+    return [];
+  }
+
   getProposalExecution(proposalId: string): ProposalExecutionDto | null {
     const target = this.proposals.find((p) => p.proposalId === proposalId);
     if (!target || (target.status !== 'APPROVED' && target.status !== 'EXECUTED')) {
@@ -814,6 +764,18 @@ class MockSimulationEngine {
 
   getMetricHistory(): ClusterMetricSample[] {
     return [...this.metricHistory];
+  }
+
+  setAutoscalerEnabled(enabled: boolean): Record<string, unknown> {
+    this.clusterMeta.autoScalingEnabled = enabled;
+    this.clusterMeta.lastScalingDecision = enabled
+      ? 'Autoscaler enabled'
+      : 'Autoscaler paused (manual mode)';
+    return {
+      autoScalingEnabled: this.clusterMeta.autoScalingEnabled,
+      decision: this.clusterMeta.lastScalingDecision,
+      timestamp: new Date().toISOString()
+    };
   }
 
   scaleCluster(targetWorkerCount: number, reason: string): Record<string, unknown> {

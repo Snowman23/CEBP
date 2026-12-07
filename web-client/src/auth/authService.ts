@@ -18,25 +18,17 @@ export interface DemoAccountPreset {
   description: string;
 }
 
-export const DEMO_ACCOUNTS: DemoAccountPreset[] = [
+interface BuiltinAccountSeed {
+  label: string;
+  description: string;
+  user: AuthUser;
+  password: string;
+}
+
+const BUILTIN_ACCOUNTS: BuiltinAccountSeed[] = [
   {
     label: 'Admin',
-    username: 'admin',
-    password: 'TransitAdmin!26',
-    role: 'ADMIN',
-    description: 'Full control, chaos & simulations'
-  },
-  {
-    label: 'Operator',
-    username: 'operator',
-    password: 'TransitOps!26',
-    role: 'OPERATOR',
-    description: 'Analytics, scaling & AI approvals'
-  }
-];
-
-const BUILTIN_PLAIN_ACCOUNTS: Array<{ user: AuthUser; password: string }> = [
-  {
+    description: 'Full control, chaos & simulations',
     user: {
       id: 'usr-admin-01',
       username: 'admin',
@@ -47,6 +39,8 @@ const BUILTIN_PLAIN_ACCOUNTS: Array<{ user: AuthUser; password: string }> = [
     password: 'TransitAdmin!26'
   },
   {
+    label: 'Operator',
+    description: 'Analytics, scaling & AI approvals',
     user: {
       id: 'usr-ops-02',
       username: 'operator',
@@ -57,6 +51,16 @@ const BUILTIN_PLAIN_ACCOUNTS: Array<{ user: AuthUser; password: string }> = [
     password: 'TransitOps!26'
   }
 ];
+
+export const DEMO_AUTH_ENABLED = import.meta.env.VITE_ENABLE_DEMO_AUTH !== 'false';
+
+export const DEMO_ACCOUNTS: DemoAccountPreset[] = BUILTIN_ACCOUNTS.map((seed) => ({
+  label: seed.label,
+  username: seed.user.username,
+  password: seed.password,
+  role: seed.user.role,
+  description: seed.description
+}));
 
 export function isAdmin(role?: UserRole | null): boolean {
   return role === 'ADMIN';
@@ -357,7 +361,7 @@ export async function login(
 
   const needle = idClean.toLowerCase();
   const builtinEntries: StoredAccount[] = await Promise.all(
-    BUILTIN_PLAIN_ACCOUNTS.map(async (item) => ({
+    BUILTIN_ACCOUNTS.map(async (item) => ({
       user: item.user,
       passwordHash: await hashPassword(item.password, item.user.username)
     }))
@@ -432,11 +436,11 @@ export async function registerAccount(input: {
 
   const registered = loadRegisteredAccounts();
   const existingUsernames = [
-    ...BUILTIN_PLAIN_ACCOUNTS.map((a) => a.user.username.toLowerCase()),
+    ...BUILTIN_ACCOUNTS.map((a) => a.user.username.toLowerCase()),
     ...registered.map((a) => a.user.username.toLowerCase())
   ];
   const existingEmails = [
-    ...BUILTIN_PLAIN_ACCOUNTS.map((a) => a.user.email.toLowerCase()),
+    ...BUILTIN_ACCOUNTS.map((a) => a.user.email.toLowerCase()),
     ...registered.map((a) => a.user.email.toLowerCase())
   ];
 

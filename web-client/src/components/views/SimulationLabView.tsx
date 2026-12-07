@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Bot,
   ChevronDown,
   ChevronUp,
@@ -11,21 +12,39 @@ import {
   Send,
   Skull,
   Wrench,
+  X,
   Zap
 } from 'lucide-react';
-import type { BurstResponse, DataMode, WorkerClusterStatusDto } from '../../types/cebp';
+import type {
+  BurstResponse,
+  DataMode,
+  NavView,
+  ServiceHealthMap,
+  SourceStatusDto,
+  TransitOverviewDto,
+  WorkerClusterStatusDto
+} from '../../types/cebp';
+import { ConfirmActionButton } from '../common/ConfirmActionButton';
+import { PipelineStatusStrip } from './PipelineStatusStrip';
 
 interface SimulationLabViewProps {
   mode: DataMode;
   cluster: WorkerClusterStatusDto | null;
   lastBurst: BurstResponse | null;
-  onSimulateBurst: (eventCount: number, sydneyOnly: boolean) => Promise<void>;
-  onKillWorker: (workerId: string) => Promise<void>;
-  onScalePoolDirect: (target: number, reason: string) => Promise<void>;
-  onDevInjectRawEvents: (count: number) => Promise<void>;
-  onDevInjectJob: (routeId: string) => Promise<void>;
-  onRunInvestigation: () => Promise<void>;
+  serviceHealth?: ServiceHealthMap;
+  sources?: SourceStatusDto[];
+  overview?: TransitOverviewDto | null;
+  routesCount?: number;
+  pendingProposalsCount?: number;
+  onSelectView?: (view: NavView) => void;
+  onSimulateBurst: (eventCount: number, sydneyOnly: boolean) => Promise<boolean | void>;
+  onKillWorker: (workerId: string) => Promise<boolean | void>;
+  onScalePoolDirect: (target: number, reason: string) => Promise<boolean | void>;
+  onDevInjectRawEvents: (count: number) => Promise<boolean | void>;
+  onDevInjectJob: (routeId: string) => Promise<boolean | void>;
+  onRunInvestigation: () => Promise<boolean | void>;
   onFetchClusterStatus: () => Promise<WorkerClusterStatusDto>;
+  onSyncCluster?: (snapshot: WorkerClusterStatusDto) => void;
   busyAction: string | null;
 }
 
@@ -35,6 +54,12 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   mode,
   cluster,
   lastBurst,
+  serviceHealth,
+  sources,
+  overview = null,
+  routesCount = 0,
+  pendingProposalsCount,
+  onSelectView,
   onSimulateBurst,
   onKillWorker,
   onScalePoolDirect,
@@ -42,6 +67,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   onDevInjectJob,
   onRunInvestigation,
   onFetchClusterStatus,
+  onSyncCluster,
   busyAction
 }) => {
   const [eventCount, setEventCount] = useState<number>(200);
@@ -52,7 +78,9 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   const [devRouteId, setDevRouteId] = useState<string>('T1');
   const [scenarioRunning, setScenarioRunning] = useState<string | null>(null);
   const [scenarioProgress, setScenarioProgress] = useState<string | null>(null);
+  const [scenarioError, setScenarioError] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const targetSyncedRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -60,6 +88,14 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!targetSyncedRef.current && cluster) {
+      const clamped = Math.max(1, Math.min(8, Math.round(cluster.activeWorkersCount || 1)));
+      setDirectTarget(clamped);
+      targetSyncedRef.current = true;
+    }
+  }, [cluster]);
 
   const activeWorkers = (cluster?.workers ?? []).filter(
     (w) => w.status === 'ACTIVE' || w.status === 'BUSY'
@@ -86,6 +122,8 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
       );
       try {
         const snapshot = await onFetchClusterStatus();
+        if (!mountedRef.current) return;
+        onSyncCluster?.(snapshot);
         const killedNode = snapshot.workers.find((w) => w.workerId === targetWorkerId);
         if (killedNode?.status === 'DEAD' || snapshot.deadWorkersCount > baselineDead) {
           setScenarioProgress(`${stepPrefix}: Watchdog marked ${targetWorkerId} DEAD.`);
@@ -103,10 +141,17 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   }
 
   async function runRushHourScenario() {
+    setScenarioError(null);
     setScenarioRunning('Rush Hour Spike');
     setScenarioProgress('Step 1/1: Publishing 500 TfNSW Sydney events...');
     try {
-      await onSimulateBurst(500, true);
+      const ok = await onSimulateBurst(500, true);
+      if (ok === false) {
+        if (mountedRef.current) {
+          setScenarioError('Aborted at Step 1/1 — check notification for details');
+        }
+        return;
+      }
     } finally {
       if (mountedRef.current) {
         setScenarioRunning(null);
@@ -116,14 +161,35 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   }
 
   async function runCrashRecoveryScenario() {
+    const targetWorker = workerToKill;
+    setScenarioError(null);
     setScenarioRunning('Worker Crash Recovery');
     try {
       setScenarioProgress('Step 1/3: Publishing 200 Sydney events...');
-      await onSimulateBurst(200, true);
-      if (workerToKill) {
-        setScenarioProgress(`Step 2/3: Killing ${workerToKill} on :8091...`);
-        await onKillWorker(workerToKill);
-        await waitForWorkerDead(workerToKill, 'Step 3/3');
+      const burstOk = await onSimulateBurst(200, true);
+      if (burstOk === false) {
+        if (mountedRef.current) {
+          setScenarioError('Aborted at Step 1/3 — check notification for details');
+        }
+        return;
+      }
+      if (!mountedRef.current) return;
+
+      setScenarioProgress('Step 1/3: Waiting 1s before killing worker...');
+      await new Promise((r) => window.setTimeout(r, 1000));
+      if (!mountedRef.current) return;
+
+      if (targetWorker) {
+        setScenarioProgress(`Step 2/3: Killing ${targetWorker} on :8091...`);
+        const killOk = await onKillWorker(targetWorker);
+        if (killOk === false) {
+          if (mountedRef.current) {
+            setScenarioError('Aborted at Step 2/3 — check notification for details');
+          }
+          return;
+        }
+        if (!mountedRef.current) return;
+        await waitForWorkerDead(targetWorker, 'Step 3/3');
       }
     } finally {
       if (mountedRef.current) {
@@ -134,18 +200,44 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   }
 
   async function runDlqAiScenario() {
+    const targetWorker = workerToKill;
+    setScenarioError(null);
     setScenarioRunning('DLQ & AI Agent Recovery');
     try {
       setScenarioProgress('Step 1/3: Injecting 40 raw events into Worker Manager (:8082)...');
-      await onDevInjectRawEvents(40);
-      if (workerToKill) {
-        setScenarioProgress(`Step 2/3: Silencing ${workerToKill} (:8091)...`);
-        await onKillWorker(workerToKill);
-        await waitForWorkerDead(workerToKill, 'Step 2/3');
+      const injectOk = await onDevInjectRawEvents(40);
+      if (injectOk === false) {
+        if (mountedRef.current) {
+          setScenarioError('Aborted at Step 1/3 — check notification for details');
+        }
+        return;
       }
       if (!mountedRef.current) return;
+
+      if (targetWorker) {
+        setScenarioProgress(`Step 2/3: Silencing ${targetWorker} (:8091)...`);
+        const killOk = await onKillWorker(targetWorker);
+        if (killOk === false) {
+          if (mountedRef.current) {
+            setScenarioError('Aborted at Step 2/3 — check notification for details');
+          }
+          return;
+        }
+        if (!mountedRef.current) return;
+        await waitForWorkerDead(targetWorker, 'Step 2/3');
+        if (!mountedRef.current) return;
+      } else {
+        setScenarioProgress('Step 2/3: No active worker to silence; skipping Step 2 kill...');
+      }
+
       setScenarioProgress('Step 3/3: Invoking MCP AI Agent (:8084) for recovery proposals...');
-      await onRunInvestigation();
+      const aiOk = await onRunInvestigation();
+      if (aiOk === false) {
+        if (mountedRef.current) {
+          setScenarioError('Aborted at Step 3/3 — check notification for details');
+        }
+        return;
+      }
     } finally {
       if (mountedRef.current) {
         setScenarioRunning(null);
@@ -156,6 +248,16 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
 
   return (
     <>
+      <PipelineStatusStrip
+        serviceHealth={serviceHealth}
+        sources={sources}
+        cluster={cluster}
+        overview={overview}
+        routesCount={routesCount}
+        pendingProposalsCount={pendingProposalsCount}
+        onSelectView={onSelectView}
+      />
+
       {/* 1-Click Demo Scenarios */}
       <section className="card">
         <div className="card-header">
@@ -189,7 +291,31 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
           </div>
         )}
 
-        <div className="grid-2" style={{ gap: 12 }}>
+        {scenarioError && (
+          <div
+            className="auth-error"
+            role="alert"
+            style={{ marginBottom: 12, justifyContent: 'space-between', alignItems: 'center' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <AlertCircle size={15} style={{ flexShrink: 0 }} />
+              <span className="mono" style={{ fontWeight: 600 }}>
+                {scenarioError}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ padding: '2px 5px', border: 'none', background: 'transparent', color: 'inherit' }}
+              aria-label="Dismiss scenario error"
+              onClick={() => setScenarioError(null)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
           <div
             style={{
               background: 'var(--bg-inset)',
@@ -236,14 +362,23 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                 Sends 200 Sydney events, waits 1s, then kills an active worker on <code className="mono">:8091</code> to trigger 15s watchdog &amp; retries.
               </div>
             </div>
-            <button
-              type="button"
+            <ConfirmActionButton
+              label={
+                <>
+                  <Skull size={13} /> {scenarioRunning === 'Worker Crash Recovery' ? 'Running...' : 'Run Crash Recovery'}
+                </>
+              }
+              confirmLabel={
+                <>
+                  <Skull size={13} /> Confirm Crash ({workerToKill})?
+                </>
+              }
               className="btn btn-danger btn-sm"
+              confirmClassName="btn btn-primary btn-sm"
               disabled={isBusy || !workerToKill}
-              onClick={() => void runCrashRecoveryScenario()}
-            >
-              <Skull size={13} /> {scenarioRunning === 'Worker Crash Recovery' ? 'Running...' : 'Run Crash Recovery'}
-            </button>
+              title={workerToKill ? `Burst 200 events and kill ${workerToKill}` : 'No active worker available'}
+              onConfirm={() => runCrashRecoveryScenario()}
+            />
           </div>
 
           <div
@@ -255,26 +390,42 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'space-between',
-              gap: 10,
-              gridColumn: '1 / -1'
+              gap: 10
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 3 }}>3. DLQ Fault + Autonomous AI Agent Recovery</div>
-                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                  Injects raw events (:8082), silences a worker (:8091) to populate the DLQ, then invokes the MCP AI Agent (:8084) to propose scaling &amp; replay.
-                </div>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>3. DLQ Fault + Autonomous AI Agent Recovery</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                Injects raw events (:8082), silences a worker (:8091) to populate the DLQ, then invokes the MCP AI Agent (:8084) to propose scaling &amp; replay.
               </div>
-              <button
-                type="button"
-                className="btn btn-moss btn-sm"
-                disabled={isBusy}
-                onClick={() => void runDlqAiScenario()}
-              >
-                <Bot size={13} /> {scenarioRunning === 'DLQ & AI Agent Recovery' ? 'Running...' : 'Run DLQ & AI Recovery'}
-              </button>
             </div>
+            <ConfirmActionButton
+              label={
+                <>
+                  <Bot size={13} /> {scenarioRunning === 'DLQ & AI Agent Recovery' ? 'Running...' : 'Run DLQ & AI Recovery'}
+                </>
+              }
+              confirmLabel={
+                workerToKill ? (
+                  <>
+                    <Bot size={13} /> Confirm DLQ + Kill ({workerToKill})?
+                  </>
+                ) : (
+                  <>
+                    <Bot size={13} /> Confirm DLQ &amp; AI Recovery?
+                  </>
+                )
+              }
+              className="btn btn-moss btn-sm"
+              confirmClassName="btn btn-primary btn-sm"
+              disabled={isBusy}
+              title={
+                workerToKill
+                  ? `Inject 40 raw events, silence ${workerToKill}, and invoke MCP AI Agent`
+                  : 'No active worker to silence; skipping Step 2 kill — inject 40 raw events and invoke MCP AI Agent'
+              }
+              onConfirm={() => runDlqAiScenario()}
+            />
           </div>
         </div>
       </section>
@@ -312,6 +463,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                 <button
                   key={size}
                   type="button"
+                  aria-pressed={eventCount === size}
                   className={`pill-btn mono ${eventCount === size ? 'active' : ''}`}
                   onClick={() => setEventCount(size)}
                 >
@@ -326,7 +478,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
               className="input mono"
               style={{ width: 84 }}
               value={eventCount}
-              onChange={(e) => setEventCount(Math.max(1, Number(e.target.value) || 1))}
+              onChange={(e) => setEventCount(Math.min(5000, Math.max(1, Number(e.target.value) || 1)))}
               aria-label="Custom burst event count"
             />
           </div>
@@ -364,7 +516,9 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
           <div style={{ marginTop: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span className="badge badge-moss">{lastBurst.status}</span>
+                <span className={`badge ${lastBurst.status === 'PUBLISHED' ? 'badge-moss' : 'badge-ochre'}`}>
+                  {lastBurst.status}
+                </span>
                 <span className="mono" style={{ fontSize: 12.5 }}>
                   Published <strong>{lastBurst.publishedToKafka}</strong> / {lastBurst.requestedCount} to{' '}
                   <span style={{ color: 'var(--text-muted)' }}>{lastBurst.topic}</span>
@@ -418,14 +572,23 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                   ))
                 )}
               </select>
-              <button
-                type="button"
+              <ConfirmActionButton
+                label={
+                  <>
+                    <Skull size={13} /> Kill Worker
+                  </>
+                }
+                confirmLabel={
+                  <>
+                    <Skull size={13} /> Confirm Kill?
+                  </>
+                }
                 className="btn btn-danger btn-sm"
+                confirmClassName="btn btn-primary btn-sm"
                 disabled={isBusy || !workerToKill}
-                onClick={() => void onKillWorker(workerToKill)}
-              >
-                <Skull size={13} /> Kill Worker
-              </button>
+                title={workerToKill ? `Stop heartbeats on ${workerToKill}` : 'No active worker available'}
+                onConfirm={() => onKillWorker(workerToKill)}
+              />
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
@@ -434,6 +597,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                 <button
                   type="button"
                   className="icon-btn"
+                  disabled={directTarget <= 1 || isBusy}
                   onClick={() => setDirectTarget((v) => Math.max(1, v - 1))}
                   aria-label="Decrease direct pool target"
                 >
@@ -445,6 +609,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
                 <button
                   type="button"
                   className="icon-btn"
+                  disabled={directTarget >= 8 || isBusy}
                   onClick={() => setDirectTarget((v) => Math.min(8, v + 1))}
                   aria-label="Increase direct pool target"
                 >
@@ -473,50 +638,44 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-              <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>:8082 Raw Batch:</span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  type="number"
-                  min={1}
-                  max={1000}
-                  className="input mono"
-                  style={{ width: 84 }}
-                  value={devRawCount}
-                  onChange={(e) => setDevRawCount(Math.max(1, Number(e.target.value) || 1))}
-                />
-                <button
-                  type="button"
-                  className="btn btn-moss btn-sm"
-                  disabled={isBusy}
-                  onClick={() => void onDevInjectRawEvents(devRawCount)}
-                >
-                  Inject Raw Events
-                </button>
-              </div>
-            </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 84px auto', alignItems: 'center', gap: 8 }}>
+            <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>:8082 Raw Batch:</span>
+            <input
+              type="number"
+              min={1}
+              max={1000}
+              className="input mono"
+              style={{ width: '100%' }}
+              aria-label="Raw event batch count"
+              value={devRawCount}
+              onChange={(e) => setDevRawCount(Math.min(1000, Math.max(1, Number(e.target.value) || 1)))}
+            />
+            <button
+              type="button"
+              className="btn btn-moss btn-sm"
+              disabled={isBusy}
+              onClick={() => void onDevInjectRawEvents(devRawCount)}
+            >
+              Inject Raw Events
+            </button>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-              <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>:8091 Direct Job:</span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  type="text"
-                  className="input mono"
-                  style={{ width: 84 }}
-                  value={devRouteId}
-                  onChange={(e) => setDevRouteId(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-moss btn-sm"
-                  disabled={isBusy}
-                  onClick={() => void onDevInjectJob(devRouteId)}
-                >
-                  Run Test Job
-                </button>
-              </div>
-            </div>
+            <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>:8091 Direct Job:</span>
+            <input
+              type="text"
+              className="input mono"
+              style={{ width: '100%' }}
+              aria-label="Direct test job route ID"
+              value={devRouteId}
+              onChange={(e) => setDevRouteId(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-moss btn-sm"
+              disabled={isBusy || devRouteId.trim() === ''}
+              onClick={() => void onDevInjectJob(devRouteId.trim())}
+            >
+              Run Test Job
+            </button>
           </div>
         </div>
       </section>

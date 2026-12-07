@@ -1,6 +1,5 @@
 import { clearSession, getBackendAuthToken, loadSession } from '../auth/authService';
 import { API_BASE_URLS, SERVICE_METADATA } from './config';
-import { mockEngine } from './mockEngine';
 import type {
   AgentInvestigationRun,
   AnomalySeverity,
@@ -11,12 +10,17 @@ import type {
   IngestStatusDto,
   McpJsonRpcResponse,
   OperationalProposalDto,
+  PendingOutboxEventDto,
   ProposalExecutionDto,
   ProposalStatus,
   RouteAnalyticsSummaryDto,
   ScaleWorkerPoolRequest,
+  ServiceHealthItem,
   ServiceHealthMap,
+  ServiceKey,
+  SourceDiagnosticsDto,
   SourceStatusDto,
+  SseStatus,
   TransitAnomalyDto,
   TransitOverviewDto,
   TransitSource,
@@ -24,9 +28,21 @@ import type {
   WorkerPoolSnapshot
 } from '../types/cebp';
 
-const REQUEST_TIMEOUT_MS = 5000;
+const POLL_TIMEOUT_MS = 5000;
+const ACTION_TIMEOUT_MS = 15000;
+const AGENT_TIMEOUT_MS = 35000;
 const MCP_SSE_HANDSHAKE_TIMEOUT_MS = 3000;
-const MCP_RPC_RESPONSE_TIMEOUT_MS = 10000;
+const MCP_RPC_RESPONSE_TIMEOUT_MS = 30000;
+
+type MockEngineInstance = typeof import('./mockEngine')['mockEngine'];
+let mockEnginePromise: Promise<MockEngineInstance> | null = null;
+
+export function loadMockEngine(): Promise<MockEngineInstance> {
+  if (!mockEnginePromise) {
+    mockEnginePromise = import('./mockEngine').then((m) => m.mockEngine);
+  }
+  return mockEnginePromise;
+}
 
 export class HttpError extends Error {
   readonly status: number;
@@ -50,19 +66,32 @@ function buildAuthHeaders(): Record<string, string> {
 function handleUnauthorizedResponse(onUnauthorized?: () => void): never {
   if (loadSession()?.authOrigin === 'backend') {
     clearSession();
+    onUnauthorized?.();
   }
-  onUnauthorized?.();
   throw new HttpError(401, 'HTTP 401 Unauthorized: Session expired or invalid. Please sign in again.');
 }
 
 async function fetchJson<T>(
   url: string,
   init?: RequestInit,
-  timeoutMs = REQUEST_TIMEOUT_MS,
-  onUnauthorized?: () => void
+  timeoutMs = POLL_TIMEOUT_MS,
+  onUnauthorized?: () => void,
+  externalSignal?: AbortSignal
 ): Promise<T> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     const res = await fetch(url, {
       ...init,
@@ -81,8 +110,14 @@ async function fetchJson<T>(
       throw new HttpError(res.status, `HTTP ${res.status} ${res.statusText}${text ? `: ${text.slice(0, 140)}` : ''}`);
     }
     return (await res.json()) as T;
+  } catch (err) {
+    if (timedOut && !(externalSignal?.aborted)) {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
   } finally {
     window.clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -267,7 +302,11 @@ class McpSessionClient {
       sseResponsePromise = new Promise<McpJsonRpcResponse>((resolve, reject) => {
         const timer = window.setTimeout(() => {
           this.pending.delete(key);
-          reject(new Error(`Timed out after 10s waiting for MCP SSE response (id=${key})`));
+          reject(
+            new Error(
+              `Timed out after ${Math.round(MCP_RPC_RESPONSE_TIMEOUT_MS / 1000)}s waiting for MCP SSE response (id=${key})`
+            )
+          );
         }, MCP_RPC_RESPONSE_TIMEOUT_MS);
         this.pending.set(key, { resolve, reject, timer });
       });
@@ -380,6 +419,34 @@ function normalizeIngestStatus(raw: Record<string, unknown>): IngestStatusDto {
   return { stored, published, pending, hslRateLimit };
 }
 
+function normalizeSourceDiagnostics(
+  source: TransitSource,
+  raw: Record<string, unknown>
+): SourceDiagnosticsDto {
+  return {
+    source,
+    lastError: typeof raw.lastError === 'string' && raw.lastError.trim() ? raw.lastError : null,
+    lastAttemptAt: typeof raw.lastAttemptAt === 'string' ? raw.lastAttemptAt : null,
+    nextAttemptAt: typeof raw.nextAttemptAt === 'string' ? raw.nextAttemptAt : null,
+    consecutiveFailures: asFiniteNumber(raw.consecutiveFailures) ?? 0,
+    eventsPerSecondLastMinute: asFiniteNumber(raw.eventsPerSecondLastMinute) ?? 0,
+    rateLimit: asFiniteNumber(raw.rateLimit ?? raw.rateLimitPerSecond),
+    mqttDroppedThisProcess: asFiniteNumber(raw.mqttDroppedThisProcess)
+  };
+}
+
+function normalizePendingOutbox(raw: unknown): PendingOutboxEventDto[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((row): row is Record<string, unknown> => typeof row === 'object' && row !== null)
+    .map((row) => ({
+      eventId: typeof row.eventId === 'string' ? row.eventId : String(row.eventId ?? 'unknown'),
+      attempts: asFiniteNumber(row.attempts ?? row.deliveryAttempts) ?? 0,
+      nextAttemptAt: typeof row.nextAttemptAt === 'string' ? row.nextAttemptAt : null,
+      lastError: typeof row.lastError === 'string' ? row.lastError : null
+    }));
+}
+
 function normalizeProposalExecution(
   proposalId: string,
   raw: Record<string, unknown>
@@ -396,56 +463,90 @@ function normalizeProposalExecution(
   };
 }
 
-export async function probeAllServices(mode: DataMode): Promise<ServiceHealthMap> {
+const SCALING_FAILURE_RE = /fail|error|unreachable|unavailable|reject|timeout/i;
+
+function assertScalingSucceeded(res: Record<string, unknown>): Record<string, unknown> {
+  const statusStr = typeof res.status === 'string' ? res.status.trim() : '';
+  const decisionStr = typeof res.decision === 'string' ? res.decision.trim() : '';
+  const errorStr =
+    typeof res.error === 'string'
+      ? res.error.trim()
+      : typeof res.errorMessage === 'string'
+        ? res.errorMessage.trim()
+        : '';
+
+  if (errorStr) {
+    throw new Error(errorStr);
+  }
+  if (statusStr.toUpperCase() === 'SCALED' || decisionStr.startsWith('Scaled to ')) {
+    return res;
+  }
+  if (
+    SCALING_FAILURE_RE.test(statusStr) ||
+    (!statusStr && SCALING_FAILURE_RE.test(decisionStr))
+  ) {
+    throw new Error(decisionStr || statusStr || 'Worker pool scaling request was rejected by backend');
+  }
+  return res;
+}
+
+export async function probeService(
+  key: ServiceKey,
+  mode: DataMode,
+  signal?: AbortSignal
+): Promise<ServiceHealthItem> {
+  const meta = SERVICE_METADATA.find((m) => m.key === key) ?? SERVICE_METADATA[0];
   if (mode === 'mock') {
-    return {
-      core: { key: 'core', label: 'Core SSOT', port: 8081, status: 'mock', latencyMs: 4 },
-      workerManager: { key: 'workerManager', label: 'Worker Mgr', port: 8082, status: 'mock', latencyMs: 3 },
-      results: { key: 'results', label: 'Results', port: 8083, status: 'mock', latencyMs: 5 },
-      mcpAgent: { key: 'mcpAgent', label: 'MCP / AI', port: 8084, status: 'mock', latencyMs: 6 },
-      workerPool: { key: 'workerPool', label: 'Workers', port: 8091, status: 'mock', latencyMs: 2 }
+    const mockLatency: Record<ServiceKey, number> = {
+      core: 4,
+      workerManager: 3,
+      results: 5,
+      mcpAgent: 6,
+      workerPool: 2
     };
+    return { key: meta.key, label: meta.label, port: meta.port, status: 'mock', latencyMs: mockLatency[meta.key] };
   }
 
   const headers = buildAuthHeaders();
-  const entries = await Promise.all(
-    SERVICE_METADATA.map(async (meta) => {
-      const start = performance.now();
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 2000);
-      try {
-        const res = await fetch(`${API_BASE_URLS[meta.key]}${meta.probePath}`, {
-          signal: controller.signal,
-          headers
-        });
-        const latencyMs = Math.max(1, Math.round(performance.now() - start));
-        return [
-          meta.key,
-          {
-            key: meta.key,
-            label: meta.label,
-            port: meta.port,
-            status: res.ok ? 'online' : 'offline',
-            latencyMs: res.ok ? latencyMs : null
-          }
-        ] as const;
-      } catch {
-        return [
-          meta.key,
-          {
-            key: meta.key,
-            label: meta.label,
-            port: meta.port,
-            status: 'offline',
-            latencyMs: null
-          }
-        ] as const;
-      } finally {
-        window.clearTimeout(timer);
-      }
-    })
-  );
+  const start = performance.now();
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => controller.abort(), 2000);
+  try {
+    const res = await fetch(`${API_BASE_URLS[meta.key]}${meta.probePath}`, {
+      signal: controller.signal,
+      headers
+    });
+    const latencyMs = Math.max(1, Math.round(performance.now() - start));
+    return {
+      key: meta.key,
+      label: meta.label,
+      port: meta.port,
+      status: res.ok ? 'online' : 'offline',
+      latencyMs: res.ok ? latencyMs : null
+    };
+  } catch {
+    return {
+      key: meta.key,
+      label: meta.label,
+      port: meta.port,
+      status: 'offline',
+      latencyMs: null
+    };
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
 
+export async function probeAllServices(mode: DataMode, signal?: AbortSignal): Promise<ServiceHealthMap> {
+  const entries = await Promise.all(
+    SERVICE_METADATA.map(async (meta) => [meta.key, await probeService(meta.key, mode, signal)] as const)
+  );
   return Object.fromEntries(entries) as ServiceHealthMap;
 }
 
@@ -458,19 +559,26 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
       mcpSession.close();
     },
 
-    async getSources(): Promise<SourceStatusDto[]> {
-      if (mode === 'mock') return mockEngine.getSources();
-      return fetchJson<SourceStatusDto[]>(`${API_BASE_URLS.core}/api/v1/sources`, undefined, REQUEST_TIMEOUT_MS, onUnauthorized);
+    async getSources(signal?: AbortSignal): Promise<SourceStatusDto[]> {
+      if (mode === 'mock') return (await loadMockEngine()).getSources();
+      return fetchJson<SourceStatusDto[]>(
+        `${API_BASE_URLS.core}/api/v1/sources`,
+        undefined,
+        POLL_TIMEOUT_MS,
+        onUnauthorized,
+        signal
+      );
     },
 
-    async getIngestStatus(): Promise<IngestStatusDto | null> {
-      if (mode === 'mock') return mockEngine.getIngestStatus();
+    async getIngestStatus(signal?: AbortSignal): Promise<IngestStatusDto | null> {
+      if (mode === 'mock') return (await loadMockEngine()).getIngestStatus();
       try {
         const raw = await fetchJson<Record<string, unknown>>(
           `${API_BASE_URLS.core}/api/v1/ingest/status`,
           undefined,
-          REQUEST_TIMEOUT_MS,
-          onUnauthorized
+          POLL_TIMEOUT_MS,
+          onUnauthorized,
+          signal
         );
         return normalizeIngestStatus(raw);
       } catch (err) {
@@ -481,11 +589,68 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
       }
     },
 
+    async getSourceDiagnostics(
+      source: TransitSource,
+      signal?: AbortSignal
+    ): Promise<SourceDiagnosticsDto | null> {
+      if (mode === 'mock') return (await loadMockEngine()).getSourceDiagnostics(source);
+      try {
+        const raw = await fetchJson<Record<string, unknown>>(
+          `${API_BASE_URLS.core}/api/v1/sources/${encodeURIComponent(source)}/diagnostics`,
+          undefined,
+          POLL_TIMEOUT_MS,
+          onUnauthorized,
+          signal
+        );
+        return normalizeSourceDiagnostics(source, raw);
+      } catch (err) {
+        if (err instanceof HttpError && (err.status === 404 || err.status === 405)) {
+          return null;
+        }
+        return null;
+      }
+    },
+
+    async getPendingOutbox(signal?: AbortSignal): Promise<PendingOutboxEventDto[]> {
+      if (mode === 'mock') return (await loadMockEngine()).getPendingOutbox();
+      try {
+        const raw = await fetchJson<unknown>(
+          `${API_BASE_URLS.core}/api/v1/ingest/pending`,
+          undefined,
+          POLL_TIMEOUT_MS,
+          onUnauthorized,
+          signal
+        );
+        return normalizePendingOutbox(raw);
+      } catch {
+        return [];
+      }
+    },
+
+    async pollSource(source: TransitSource): Promise<SourceStatusDto[]> {
+      if (mode === 'mock') return (await loadMockEngine()).pollSource(source);
+      try {
+        return await fetchJson<SourceStatusDto[]>(
+          `${API_BASE_URLS.core}/api/v1/sources/${encodeURIComponent(source)}/poll`,
+          { method: 'POST' },
+          ACTION_TIMEOUT_MS,
+          onUnauthorized
+        );
+      } catch (err) {
+        if (err instanceof HttpError && (err.status === 404 || err.status === 405)) {
+          throw new Error(
+            `POST /api/v1/sources/${source}/poll is not available on :8081 yet (endpoint not exposed by the running Core service).`
+          );
+        }
+        throw err;
+      }
+    },
+
     async toggleSource(
       source: TransitSource,
       toggleOpts?: { enabled?: boolean; rateLimit?: number }
     ): Promise<SourceStatusDto | null> {
-      if (mode === 'mock') return mockEngine.toggleSource(source, toggleOpts);
+      if (mode === 'mock') return (await loadMockEngine()).toggleSource(source, toggleOpts);
       const params = new URLSearchParams();
       if (toggleOpts?.enabled !== undefined) params.set('enabled', String(toggleOpts.enabled));
       if (toggleOpts?.rateLimit !== undefined) params.set('rateLimit', String(toggleOpts.rateLimit));
@@ -494,13 +659,13 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
         return await fetchJson<SourceStatusDto>(
           `${API_BASE_URLS.core}/api/v1/sources/${encodeURIComponent(source)}/toggle${qs}`,
           { method: 'POST' },
-          REQUEST_TIMEOUT_MS,
+          ACTION_TIMEOUT_MS,
           onUnauthorized
         );
       } catch (err) {
         if (err instanceof HttpError && (err.status === 404 || err.status === 405)) {
           throw new Error(
-            `POST /api/v1/sources/${source}/toggle is not available on :8081 yet (requires Member 1 branch to be merged).`
+            `POST /api/v1/sources/${source}/toggle is not available on :8081 yet (endpoint not exposed by the running Core service).`
           );
         }
         throw err;
@@ -508,32 +673,33 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
     },
 
     async simulateBurst(eventCount: number, sydneyOnly: boolean): Promise<BurstResponse> {
-      if (mode === 'mock') return mockEngine.simulateBurst(eventCount, sydneyOnly);
+      if (mode === 'mock') return (await loadMockEngine()).simulateBurst(eventCount, sydneyOnly);
       return fetchJson<BurstResponse>(
         `${API_BASE_URLS.core}/api/v1/ingest/simulate-burst?eventCount=${encodeURIComponent(eventCount)}&sydneyOnly=${sydneyOnly}`,
         { method: 'POST' },
-        REQUEST_TIMEOUT_MS,
+        ACTION_TIMEOUT_MS,
         onUnauthorized
       );
     },
 
-    async getProposals(): Promise<OperationalProposalDto[]> {
-      if (mode === 'mock') return mockEngine.getProposals();
+    async getProposals(signal?: AbortSignal): Promise<OperationalProposalDto[]> {
+      if (mode === 'mock') return (await loadMockEngine()).getProposals();
       return fetchJson<OperationalProposalDto[]>(
         `${API_BASE_URLS.core}/api/v1/proposals`,
         undefined,
-        REQUEST_TIMEOUT_MS,
-        onUnauthorized
+        POLL_TIMEOUT_MS,
+        onUnauthorized,
+        signal
       );
     },
 
     async getProposalExecution(proposalId: string): Promise<ProposalExecutionDto | null> {
-      if (mode === 'mock') return mockEngine.getProposalExecution(proposalId);
+      if (mode === 'mock') return (await loadMockEngine()).getProposalExecution(proposalId);
       try {
         const raw = await fetchJson<Record<string, unknown>>(
           `${API_BASE_URLS.core}/api/v1/proposals/${encodeURIComponent(proposalId)}/execution`,
           undefined,
-          REQUEST_TIMEOUT_MS,
+          POLL_TIMEOUT_MS,
           onUnauthorized
         );
         return normalizeProposalExecution(proposalId, raw);
@@ -546,12 +712,12 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
     },
 
     async updateProposalStatus(proposalId: string, status: ProposalStatus): Promise<OperationalProposalDto> {
-      if (mode === 'mock') return mockEngine.updateProposalStatus(proposalId, status);
+      if (mode === 'mock') return (await loadMockEngine()).updateProposalStatus(proposalId, status);
       try {
         return await fetchJson<OperationalProposalDto>(
           `${API_BASE_URLS.core}/api/v1/proposals/${encodeURIComponent(proposalId)}/status?status=${status}`,
           { method: 'POST' },
-          REQUEST_TIMEOUT_MS,
+          ACTION_TIMEOUT_MS,
           onUnauthorized
         );
       } catch (err) {
@@ -560,7 +726,7 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
           return fetchJson<OperationalProposalDto>(
             `${API_BASE_URLS.core}/api/v1/proposals/${encodeURIComponent(proposalId)}/${suffix}`,
             { method: 'POST' },
-            REQUEST_TIMEOUT_MS,
+            ACTION_TIMEOUT_MS,
             onUnauthorized
           );
         }
@@ -568,132 +734,153 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
       }
     },
 
-    async getClusterStatus(): Promise<WorkerClusterStatusDto> {
-      if (mode === 'mock') return mockEngine.getClusterStatus();
+    async getClusterStatus(signal?: AbortSignal): Promise<WorkerClusterStatusDto> {
+      if (mode === 'mock') return (await loadMockEngine()).getClusterStatus();
       return fetchJson<WorkerClusterStatusDto>(
         `${API_BASE_URLS.workerManager}/api/v1/workers/status`,
         undefined,
-        REQUEST_TIMEOUT_MS,
-        onUnauthorized
+        POLL_TIMEOUT_MS,
+        onUnauthorized,
+        signal
       );
     },
 
-    async getFailedJobs(): Promise<FailedJobDto[]> {
-      if (mode === 'mock') return mockEngine.getFailedJobs();
+    async getFailedJobs(signal?: AbortSignal): Promise<FailedJobDto[]> {
+      if (mode === 'mock') return (await loadMockEngine()).getFailedJobs();
       return fetchJson<FailedJobDto[]>(
         `${API_BASE_URLS.workerManager}/api/v1/jobs/failed`,
         undefined,
-        REQUEST_TIMEOUT_MS,
-        onUnauthorized
+        POLL_TIMEOUT_MS,
+        onUnauthorized,
+        signal
       );
     },
 
     async replayFailedJobs(jobIds: string[]): Promise<Record<string, unknown>> {
       const uniqueIds = Array.from(new Set(jobIds));
-      if (mode === 'mock') return mockEngine.replayFailedJobs(uniqueIds);
+      if (mode === 'mock') return (await loadMockEngine()).replayFailedJobs(uniqueIds);
       return fetchJson<Record<string, unknown>>(
         `${API_BASE_URLS.workerManager}/api/v1/jobs/replay`,
         {
           method: 'POST',
           body: JSON.stringify(uniqueIds)
         },
-        REQUEST_TIMEOUT_MS,
+        ACTION_TIMEOUT_MS,
         onUnauthorized
       );
     },
 
     async scaleCluster(req: ScaleWorkerPoolRequest): Promise<Record<string, unknown>> {
-      if (mode === 'mock') return mockEngine.scaleCluster(req.targetWorkerCount, req.reason);
-      return fetchJson<Record<string, unknown>>(
+      if (mode === 'mock') return (await loadMockEngine()).scaleCluster(req.targetWorkerCount, req.reason);
+      const res = await fetchJson<Record<string, unknown>>(
         `${API_BASE_URLS.workerManager}/api/v1/scaling/trigger`,
         {
           method: 'POST',
           body: JSON.stringify(req)
         },
-        REQUEST_TIMEOUT_MS,
+        ACTION_TIMEOUT_MS,
+        onUnauthorized
+      );
+      return assertScalingSucceeded(res);
+    },
+
+    async setAutoscalerEnabled(enabled: boolean): Promise<Record<string, unknown>> {
+      if (mode === 'mock') return (await loadMockEngine()).setAutoscalerEnabled(enabled);
+      return fetchJson<Record<string, unknown>>(
+        `${API_BASE_URLS.workerManager}/api/v1/scaling/autoscaler?enabled=${enabled}`,
+        { method: 'POST' },
+        ACTION_TIMEOUT_MS,
         onUnauthorized
       );
     },
 
     async devInjectRawEvents(count: number): Promise<Record<string, unknown>> {
-      if (mode === 'mock') return mockEngine.injectRawEvents(count);
+      if (mode === 'mock') return (await loadMockEngine()).injectRawEvents(count);
       return fetchJson<Record<string, unknown>>(
         `${API_BASE_URLS.workerManager}/api/v1/dev/inject-raw-events?count=${encodeURIComponent(count)}`,
         { method: 'POST' },
-        REQUEST_TIMEOUT_MS,
+        ACTION_TIMEOUT_MS,
         onUnauthorized
       );
     },
 
-    async getWorkerPool(): Promise<WorkerPoolSnapshot> {
-      if (mode === 'mock') return mockEngine.getWorkerPool();
+    async getWorkerPool(signal?: AbortSignal): Promise<WorkerPoolSnapshot> {
+      if (mode === 'mock') return (await loadMockEngine()).getWorkerPool();
       return fetchJson<WorkerPoolSnapshot>(
         `${API_BASE_URLS.workerPool}/api/v1/worker-pool`,
         undefined,
-        REQUEST_TIMEOUT_MS,
-        onUnauthorized
+        POLL_TIMEOUT_MS,
+        onUnauthorized,
+        signal
       );
     },
 
     async scaleWorkerPoolDirect(req: ScaleWorkerPoolRequest): Promise<Record<string, unknown>> {
-      if (mode === 'mock') return mockEngine.scaleCluster(req.targetWorkerCount, req.reason);
-      return fetchJson<Record<string, unknown>>(
+      if (mode === 'mock') return (await loadMockEngine()).scaleCluster(req.targetWorkerCount, req.reason);
+      const res = await fetchJson<Record<string, unknown>>(
         `${API_BASE_URLS.workerPool}/api/v1/worker-pool/scale`,
         {
           method: 'POST',
           body: JSON.stringify(req)
         },
-        REQUEST_TIMEOUT_MS,
+        ACTION_TIMEOUT_MS,
         onUnauthorized
       );
+      return assertScalingSucceeded(res);
     },
 
     async killWorker(workerId: string): Promise<Record<string, unknown>> {
-      if (mode === 'mock') return mockEngine.killWorker(workerId);
+      if (mode === 'mock') return (await loadMockEngine()).killWorker(workerId);
       return fetchJson<Record<string, unknown>>(
         `${API_BASE_URLS.workerPool}/api/v1/worker-pool/${encodeURIComponent(workerId)}/kill`,
         { method: 'POST' },
-        REQUEST_TIMEOUT_MS,
+        ACTION_TIMEOUT_MS,
         onUnauthorized
       );
     },
 
     async devInjectJob(routeId: string): Promise<Record<string, unknown>> {
       if (mode === 'mock') {
-        const res = mockEngine.injectDirectJob(routeId);
+        const res = (await loadMockEngine()).injectDirectJob(routeId);
         return res as unknown as Record<string, unknown>;
       }
       return fetchJson<Record<string, unknown>>(
         `${API_BASE_URLS.workerPool}/api/v1/dev/inject-job?routeId=${encodeURIComponent(routeId)}`,
         { method: 'POST' },
-        REQUEST_TIMEOUT_MS,
+        ACTION_TIMEOUT_MS,
         onUnauthorized
       );
     },
 
-    async getOverview(): Promise<TransitOverviewDto> {
-      if (mode === 'mock') return mockEngine.getOverview();
+    async getOverview(signal?: AbortSignal): Promise<TransitOverviewDto> {
+      if (mode === 'mock') return (await loadMockEngine()).getOverview();
       return fetchJson<TransitOverviewDto>(
         `${API_BASE_URLS.results}/api/v1/analytics/overview`,
         undefined,
-        REQUEST_TIMEOUT_MS,
-        onUnauthorized
+        POLL_TIMEOUT_MS,
+        onUnauthorized,
+        signal
       );
     },
 
-    async getRoutes(source?: TransitSource): Promise<RouteAnalyticsSummaryDto[]> {
-      if (mode === 'mock') return mockEngine.getRoutes(source);
+    async getRoutes(source?: TransitSource, signal?: AbortSignal): Promise<RouteAnalyticsSummaryDto[]> {
+      if (mode === 'mock') return (await loadMockEngine()).getRoutes(source);
       const query = source ? `?source=${encodeURIComponent(source)}` : '';
       return fetchJson<RouteAnalyticsSummaryDto[]>(
         `${API_BASE_URLS.results}/api/v1/analytics/routes${query}`,
         undefined,
-        REQUEST_TIMEOUT_MS,
-        onUnauthorized
+        POLL_TIMEOUT_MS,
+        onUnauthorized,
+        signal
       );
     },
 
-    async getAnomalies(source?: TransitSource, severity?: AnomalySeverity): Promise<TransitAnomalyDto[]> {
-      if (mode === 'mock') return mockEngine.getAnomalies(source, severity);
+    async getAnomalies(
+      source?: TransitSource,
+      severity?: AnomalySeverity,
+      signal?: AbortSignal
+    ): Promise<TransitAnomalyDto[]> {
+      if (mode === 'mock') return (await loadMockEngine()).getAnomalies(source, severity);
       const params = new URLSearchParams();
       if (source) params.set('source', source);
       if (severity) params.set('severity', severity);
@@ -701,64 +888,141 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
       return fetchJson<TransitAnomalyDto[]>(
         `${API_BASE_URLS.results}/api/v1/analytics/anomalies${qs}`,
         undefined,
-        REQUEST_TIMEOUT_MS,
-        onUnauthorized
+        POLL_TIMEOUT_MS,
+        onUnauthorized,
+        signal
       );
     },
 
     subscribeAnalyticsStream(
       onResult: (summary: RouteAnalyticsSummaryDto) => void,
-      onStatusChange: (status: 'connected' | 'simulated' | 'paused' | 'error') => void
+      onStatusChange: (status: SseStatus) => void
     ): () => void {
       if (mode === 'mock') {
         onStatusChange('simulated');
-        return mockEngine.subscribeSse(onResult);
+        let unsub: (() => void) | null = null;
+        let disposed = false;
+        void loadMockEngine().then((eng) => {
+          if (disposed) return;
+          unsub = eng.subscribeSse(onResult);
+        });
+        return () => {
+          disposed = true;
+          unsub?.();
+        };
       }
 
-      const es = new EventSource(`${API_BASE_URLS.results}/api/v1/analytics/stream`);
-      es.onopen = () => onStatusChange('connected');
-      es.onerror = () => onStatusChange('error');
-      es.addEventListener('analytical-result', (ev) => {
+      let disposed = false;
+      let es: EventSource | null = null;
+      let reconnectTimer: number | null = null;
+      let attempt = 0;
+
+      const handleRouteMessage = (ev: Event) => {
         try {
-          const parsed = JSON.parse((ev as MessageEvent).data) as RouteAnalyticsSummaryDto;
-          onResult(parsed);
+          const parsed = JSON.parse((ev as MessageEvent<string>).data) as RouteAnalyticsSummaryDto;
+          if (parsed && typeof parsed.routeId === 'string' && typeof parsed.source === 'string') {
+            onResult(parsed);
+          }
         } catch {
           // ignore malformed SSE payloads
         }
-      });
+      };
+
+      const scheduleReconnect = () => {
+        if (disposed || document.hidden) return;
+        const delayMs = Math.min(30_000, 3000 * Math.pow(2, attempt));
+        attempt += 1;
+        if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          connect();
+        }, delayMs);
+      };
+
+      const connect = () => {
+        if (disposed) return;
+        if (es) {
+          es.close();
+          es = null;
+        }
+        onStatusChange('connecting');
+        const nextEs = new EventSource(`${API_BASE_URLS.results}/api/v1/analytics/stream`);
+        es = nextEs;
+
+        nextEs.onopen = () => {
+          if (disposed || es !== nextEs) return;
+          attempt = 0;
+          onStatusChange('connected');
+        };
+
+        nextEs.onerror = () => {
+          if (es === nextEs) {
+            nextEs.close();
+            es = null;
+          }
+          if (disposed) return;
+          onStatusChange('error');
+          scheduleReconnect();
+        };
+
+        nextEs.addEventListener('analytical-result', handleRouteMessage);
+        nextEs.addEventListener('message', handleRouteMessage);
+      };
+
+      const onVisibilityChange = () => {
+        if (disposed || document.hidden) return;
+        if (!es && reconnectTimer === null) {
+          connect();
+        }
+      };
+
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      connect();
 
       return () => {
-        es.close();
+        disposed = true;
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (es) {
+          es.close();
+          es = null;
+        }
       };
     },
 
     async triggerInvestigation(): Promise<AgentInvestigationRun> {
-      if (mode === 'mock') return mockEngine.triggerInvestigation();
+      if (mode === 'mock') return (await loadMockEngine()).triggerInvestigation();
       return fetchJson<AgentInvestigationRun>(
         `${API_BASE_URLS.mcpAgent}/api/v1/agent/investigate`,
         { method: 'POST' },
-        REQUEST_TIMEOUT_MS,
+        AGENT_TIMEOUT_MS,
         onUnauthorized
       );
     },
 
-    async getInvestigationRuns(): Promise<AgentInvestigationRun[]> {
-      if (mode === 'mock') return mockEngine.getInvestigationRuns();
+    async getInvestigationRuns(signal?: AbortSignal): Promise<AgentInvestigationRun[]> {
+      if (mode === 'mock') return (await loadMockEngine()).getInvestigationRuns();
       return fetchJson<AgentInvestigationRun[]>(
         `${API_BASE_URLS.mcpAgent}/api/v1/agent/runs`,
         undefined,
-        REQUEST_TIMEOUT_MS,
-        onUnauthorized
+        POLL_TIMEOUT_MS,
+        onUnauthorized,
+        signal
       );
     },
 
     async callMcpJsonRpc(payload: Record<string, unknown>): Promise<McpJsonRpcResponse> {
-      if (mode === 'mock') return mockEngine.callMcpJsonRpc(payload);
+      if (mode === 'mock') return (await loadMockEngine()).callMcpJsonRpc(payload);
       return mcpSession.send(payload);
     },
 
-    getMockMetricHistory(): ClusterMetricSample[] {
-      return mockEngine.getMetricHistory();
+    async getMockMetricHistory(): Promise<ClusterMetricSample[]> {
+      return (await loadMockEngine()).getMetricHistory();
     }
   };
 }
+
+export type CebpClient = ReturnType<typeof createCebpClient>;

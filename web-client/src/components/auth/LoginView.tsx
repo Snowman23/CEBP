@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  AtSign,
   Check,
   Eye,
   EyeOff,
@@ -13,6 +14,7 @@ import {
 import appLogo from '../../public_transport_logo_circle.png';
 import {
   DEMO_ACCOUNTS,
+  DEMO_AUTH_ENABLED,
   evaluatePasswordStrength,
   login,
   registerAccount
@@ -85,11 +87,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setFailedAttempts(0);
       onAuthenticated(session);
     } catch (err) {
-      const nextFails = failedAttempts + 1;
-      setFailedAttempts(nextFails);
-      if (nextFails >= 5) {
-        setCooldownSec(15);
-        setError('Too many failed attempts. Sign-in paused for 15 seconds.');
+      if (identifier.trim() && password) {
+        const nextFails = failedAttempts + 1;
+        setFailedAttempts(nextFails);
+        if (nextFails >= 5) {
+          setCooldownSec(15);
+          setError('Too many failed attempts. Sign-in paused for 15 seconds.');
+        } else {
+          setError(err instanceof Error ? err.message : 'Unable to sign in.');
+        }
       } else {
         setError(err instanceof Error ? err.message : 'Unable to sign in.');
       }
@@ -129,8 +135,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
       : strength.score === 2
         ? 'var(--ochre)'
         : strength.score === 3
-          ? 'var(--citron)'
+          ? 'var(--citron-stroke)'
           : 'var(--moss)';
+
+  const strengthTextColor =
+    strength.score <= 1
+      ? 'var(--terracotta-text)'
+      : strength.score === 2
+        ? 'var(--ochre-text)'
+        : strength.score === 3
+          ? 'var(--citron-text)'
+          : 'var(--moss-text)';
 
   return (
     <>
@@ -164,9 +179,26 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         </div>
 
-        <div className="subtabs" style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
+        <div
+          className="subtabs"
+          role="tablist"
+          aria-label="Authentication mode"
+          style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr' }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              e.preventDefault();
+              const next: AuthTab = tab === 'signin' ? 'register' : 'signin';
+              switchTab(next);
+              document.getElementById(`auth-tab-${next}`)?.focus();
+            }
+          }}
+        >
           <button
+            id="auth-tab-signin"
             type="button"
+            role="tab"
+            aria-selected={tab === 'signin'}
+            aria-controls="auth-panel-signin"
             className={`subtab-btn ${tab === 'signin' ? 'active' : ''}`}
             style={{ justifyContent: 'center' }}
             onClick={() => switchTab('signin')}
@@ -174,7 +206,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
             Sign In
           </button>
           <button
+            id="auth-tab-register"
             type="button"
+            role="tab"
+            aria-selected={tab === 'register'}
+            aria-controls="auth-panel-register"
             className={`subtab-btn ${tab === 'register' ? 'active' : ''}`}
             style={{ justifyContent: 'center' }}
             onClick={() => switchTab('register')}
@@ -211,7 +247,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
         )}
 
         {tab === 'signin' ? (
-          <form onSubmit={(e) => void handleSignIn(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div id="auth-panel-signin" role="tabpanel" aria-labelledby="auth-tab-signin">
+            <form onSubmit={(e) => void handleSignIn(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div className="field-group">
               <label className="field-label" htmlFor="login-identifier">
                 Username or Email
@@ -269,6 +306,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 type="checkbox"
                 checked={remember}
                 onChange={(e) => setRemember(e.target.checked)}
+                style={{ accentColor: 'var(--citron-stroke)' }}
               />
               Remember this session (7 days)
             </label>
@@ -286,59 +324,75 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   : 'Sign In to Control Room'}
             </button>
 
-            <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12, marginTop: 2 }}>
-              <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 7 }}>
-                Demo Accounts (click to autofill):
+            {DEMO_AUTH_ENABLED && (
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12, marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 7 }}>
+                  Demo Accounts (local session when backend auth is unavailable):
+                </div>
+                <div className="pill-row">
+                  {DEMO_ACCOUNTS.map((preset) => (
+                    <button
+                      key={preset.username}
+                      type="button"
+                      className="pill-btn"
+                      title={`${preset.username} — ${preset.description}`}
+                      onClick={() => applyDemoPreset(preset.username, preset.password)}
+                    >
+                      <span>{preset.label}</span>
+                      <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                        {preset.role}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="pill-row">
-                {DEMO_ACCOUNTS.map((preset) => (
-                  <button
-                    key={preset.username}
-                    type="button"
-                    className="pill-btn"
-                    title={`${preset.username} — ${preset.description}`}
-                    onClick={() => applyDemoPreset(preset.username, preset.password)}
-                  >
-                    <span>{preset.label}</span>
-                    <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                      {preset.role}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </form>
+            )}
+            </form>
+          </div>
         ) : (
-          <form onSubmit={(e) => void handleRegister(e)} style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+          <div id="auth-panel-register" role="tabpanel" aria-labelledby="auth-tab-register">
+            <form onSubmit={(e) => void handleRegister(e)} style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
             <div className="grid-2" style={{ gap: 10 }}>
-              <div className="field-group">
+              <div className="field-group" style={{ minWidth: 0 }}>
                 <label className="field-label" htmlFor="reg-display">
                   Display Name
                 </label>
-                <input
-                  id="reg-display"
-                  type="text"
-                  className="input"
-                  placeholder="Alex Popescu"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  required
-                />
+                <div className="input-wrap">
+                  <span className="input-icon-left">
+                    <User size={14} />
+                  </span>
+                  <input
+                    id="reg-display"
+                    type="text"
+                    className="input"
+                    style={{ width: '100%', minWidth: 0, paddingLeft: 34 }}
+                    placeholder="Alex Popescu"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    required
+                  />
+                </div>
               </div>
 
-              <div className="field-group">
+              <div className="field-group" style={{ minWidth: 0 }}>
                 <label className="field-label" htmlFor="reg-username">
                   Username
                 </label>
-                <input
-                  id="reg-username"
-                  type="text"
-                  className="input mono"
-                  placeholder="alex.ops"
-                  value={regUsername}
-                  onChange={(e) => setRegUsername(e.target.value)}
-                  required
-                />
+                <div className="input-wrap">
+                  <span className="input-icon-left">
+                    <AtSign size={14} />
+                  </span>
+                  <input
+                    id="reg-username"
+                    type="text"
+                    className="input mono"
+                    style={{ width: '100%', minWidth: 0, paddingLeft: 34 }}
+                    placeholder="alex.ops"
+                    value={regUsername}
+                    onChange={(e) => setRegUsername(e.target.value)}
+                    required
+                  />
+                </div>
               </div>
             </div>
 
@@ -365,7 +419,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span className="field-label">Assigned Role</span>
-              <span className="badge badge-moss">Role: OPERATOR — Standard Operations Access</span>
+              <span className="badge badge-moss">OPERATOR — Standard Operations Access</span>
             </div>
 
             <div className="field-group">
@@ -408,16 +462,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     ))}
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginTop: 4, color: 'var(--text-muted)' }}>
-                    <span>Strength: <strong style={{ color: strengthColor }}>{strength.label}</strong></span>
+                    <span>Strength: <strong style={{ color: strengthTextColor }}>{strength.label}</strong></span>
                     <span style={{ display: 'inline-flex', gap: 8 }}>
-                      <span style={{ color: strength.checks.length ? 'var(--moss-text)' : undefined }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: strength.checks.length ? 'var(--moss-text)' : undefined }}>
                         <Check size={10} /> 8+ chars
                       </span>
-                      <span style={{ color: strength.checks.caseMix ? 'var(--moss-text)' : undefined }}>
-                        Aa
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: strength.checks.caseMix ? 'var(--moss-text)' : undefined }}>
+                        <Check size={10} /> Aa
                       </span>
-                      <span style={{ color: strength.checks.numberOrSymbol ? 'var(--moss-text)' : undefined }}>
-                        0-9 &amp; !@#
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: strength.checks.numberOrSymbol ? 'var(--moss-text)' : undefined }}>
+                        <Check size={10} /> 0-9 &amp; !@#
                       </span>
                     </span>
                   </div>
@@ -429,15 +483,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <label className="field-label" htmlFor="reg-confirm">
                 Confirm Password
               </label>
-              <input
-                id="reg-confirm"
-                type={showPassword ? 'text' : 'password'}
-                className="input"
-                placeholder="Re-enter password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                required
-              />
+              <div className="input-wrap">
+                <span className="input-icon-left">
+                  <Lock size={14} />
+                </span>
+                <input
+                  id="reg-confirm"
+                  type={showPassword ? 'text' : 'password'}
+                  className="input"
+                  style={{ width: '100%', paddingLeft: 34 }}
+                  placeholder="Re-enter password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  required
+                />
+              </div>
             </div>
 
             <button
@@ -448,7 +508,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
             >
               {submitting ? 'Creating Account...' : 'Create Account & Sign In'}
             </button>
-          </form>
+            </form>
+          </div>
         )}
       </div>
       </div>
