@@ -16,6 +16,7 @@ import ro.upb.cebp.worker.messaging.AnalyticalResultPublisher;
 import ro.upb.cebp.worker.messaging.ResultPublicationException;
 import ro.upb.cebp.worker.messaging.WorkerTelemetryPublisher;
 import ro.upb.cebp.worker.pool.VirtualWorkerPoolManager;
+import ro.upb.cebp.worker.processors.DelayAndPunctualityAnalyzer;
 
 import java.util.concurrent.CompletableFuture;
 
@@ -40,7 +41,8 @@ class AnalysisWorkerControllerPublicationTest {
         telemetryKafka = Mockito.mock(KafkaTemplate.class);
         Mockito.when(telemetryKafka.send(any(String.class), any(String.class), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
-        controller = new AnalysisWorkerController(pool, publisher, new WorkerTelemetryPublisher(telemetryKafka));
+        controller = new AnalysisWorkerController(pool, publisher, new WorkerTelemetryPublisher(telemetryKafka),
+                new DelayAndPunctualityAnalyzer());
     }
 
     @Test

@@ -16,6 +16,7 @@ import ro.upb.cebp.worker.messaging.AnalyticalResultPublisher;
 import ro.upb.cebp.worker.messaging.ResultPublicationException;
 import ro.upb.cebp.worker.messaging.WorkerTelemetryPublisher;
 import ro.upb.cebp.worker.pool.VirtualWorkerPoolManager;
+import ro.upb.cebp.worker.processors.DelayAndPunctualityAnalyzer;
 
 import java.time.Instant;
 import java.util.*;
@@ -34,13 +35,16 @@ public class AnalysisWorkerController {
     private final VirtualWorkerPoolManager workerPoolManager;
     private final AnalyticalResultPublisher resultPublisher;
     private final WorkerTelemetryPublisher telemetryPublisher;
+    private final DelayAndPunctualityAnalyzer delayAnalyzer;
 
     public AnalysisWorkerController(VirtualWorkerPoolManager workerPoolManager,
                                     AnalyticalResultPublisher resultPublisher,
-                                    WorkerTelemetryPublisher telemetryPublisher) {
+                                    WorkerTelemetryPublisher telemetryPublisher,
+                                    DelayAndPunctualityAnalyzer delayAnalyzer) {
         this.workerPoolManager = workerPoolManager;
         this.resultPublisher = resultPublisher;
         this.telemetryPublisher = telemetryPublisher;
+        this.delayAnalyzer = delayAnalyzer;
     }
 
     @Scheduled(fixedRate = 5000)
@@ -75,18 +79,8 @@ public class AnalysisWorkerController {
                     ? job.events()
                     : SampleTransitFixtures.generateTfNswSydneyBatch(10);
 
-            double avgDelay = events.stream()
-                    .mapToInt(e -> e.delaySeconds() != null ? e.delaySeconds() : 0)
-                    .average()
-                    .orElse(0.0);
-            double maxDelay = events.stream()
-                    .mapToInt(e -> e.delaySeconds() != null ? e.delaySeconds() : 0)
-                    .max()
-                    .orElse(0);
-            long onTimeCount = events.stream()
-                    .filter(e -> (e.delaySeconds() != null ? e.delaySeconds() : 0) <= 180)
-                    .count();
-            double onTimePct = (onTimeCount * 100.0) / events.size();
+            DelayAndPunctualityAnalyzer.DelayAndPunctualityResult delayMetrics = delayAnalyzer.analyze(events);
+            double maxDelay = delayMetrics.maxDelaySeconds();
             double avgSpeed = events.stream()
                     .mapToDouble(e -> e.speedMps() != null ? e.speedMps() : 0.0)
                     .average()
@@ -118,11 +112,11 @@ public class AnalysisWorkerController {
                     events.getFirst().transportMode(),
                     job.routeId(),
                     job.routeName(),
-                    events.size(),
-                    Math.round(avgDelay * 10.0) / 10.0,
-                    Math.round(maxDelay * 0.9 * 10.0) / 10.0,
+                    delayMetrics.sampleSize(),
+                    Math.round(delayMetrics.averageDelaySeconds() * 10.0) / 10.0,
+                    Math.round(delayMetrics.p95DelaySeconds() * 10.0) / 10.0,
                     maxDelay,
-                    Math.round(onTimePct * 10.0) / 10.0,
+                    Math.round(delayMetrics.onTimePercentage() * 10.0) / 10.0,
                     maxDelay > 350 ? 1 : 0,
                     avgSpeed < 2.0 ? 1 : 0,
                     Math.round(avgSpeed * 10.0) / 10.0,
