@@ -17,6 +17,7 @@ import ro.upb.cebp.worker.messaging.ResultPublicationException;
 import ro.upb.cebp.worker.messaging.WorkerTelemetryPublisher;
 import ro.upb.cebp.worker.pool.VirtualWorkerPoolManager;
 import ro.upb.cebp.worker.processors.DelayAndPunctualityAnalyzer;
+import ro.upb.cebp.worker.processors.HeadwayBunchingAnalyzer;
 
 import java.time.Instant;
 import java.util.*;
@@ -36,15 +37,18 @@ public class AnalysisWorkerController {
     private final AnalyticalResultPublisher resultPublisher;
     private final WorkerTelemetryPublisher telemetryPublisher;
     private final DelayAndPunctualityAnalyzer delayAnalyzer;
+    private final HeadwayBunchingAnalyzer bunchingAnalyzer;
 
     public AnalysisWorkerController(VirtualWorkerPoolManager workerPoolManager,
                                     AnalyticalResultPublisher resultPublisher,
                                     WorkerTelemetryPublisher telemetryPublisher,
-                                    DelayAndPunctualityAnalyzer delayAnalyzer) {
+                                    DelayAndPunctualityAnalyzer delayAnalyzer,
+                                    HeadwayBunchingAnalyzer bunchingAnalyzer) {
         this.workerPoolManager = workerPoolManager;
         this.resultPublisher = resultPublisher;
         this.telemetryPublisher = telemetryPublisher;
         this.delayAnalyzer = delayAnalyzer;
+        this.bunchingAnalyzer = bunchingAnalyzer;
     }
 
     @Scheduled(fixedRate = 5000)
@@ -81,6 +85,7 @@ public class AnalysisWorkerController {
 
             DelayAndPunctualityAnalyzer.DelayAndPunctualityResult delayMetrics = delayAnalyzer.analyze(events);
             double maxDelay = delayMetrics.maxDelaySeconds();
+            HeadwayBunchingAnalyzer.BunchingResult bunchingMetrics = bunchingAnalyzer.analyze(events);
             double avgSpeed = events.stream()
                     .mapToDouble(e -> e.speedMps() != null ? e.speedMps() : 0.0)
                     .average()
@@ -117,7 +122,7 @@ public class AnalysisWorkerController {
                     Math.round(delayMetrics.p95DelaySeconds() * 10.0) / 10.0,
                     maxDelay,
                     Math.round(delayMetrics.onTimePercentage() * 10.0) / 10.0,
-                    maxDelay > 350 ? 1 : 0,
+                    bunchingMetrics.bunchedVehiclePairsCount(),
                     avgSpeed < 2.0 ? 1 : 0,
                     Math.round(avgSpeed * 10.0) / 10.0,
                     durationMs,
