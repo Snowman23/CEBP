@@ -18,6 +18,7 @@ import ro.upb.cebp.worker.messaging.WorkerTelemetryPublisher;
 import ro.upb.cebp.worker.pool.VirtualWorkerPoolManager;
 import ro.upb.cebp.worker.processors.DelayAndPunctualityAnalyzer;
 import ro.upb.cebp.worker.processors.HeadwayBunchingAnalyzer;
+import ro.upb.cebp.worker.processors.SpeedAndTelemetryAnomalyAnalyzer;
 
 import java.time.Instant;
 import java.util.*;
@@ -38,17 +39,20 @@ public class AnalysisWorkerController {
     private final WorkerTelemetryPublisher telemetryPublisher;
     private final DelayAndPunctualityAnalyzer delayAnalyzer;
     private final HeadwayBunchingAnalyzer bunchingAnalyzer;
+    private final SpeedAndTelemetryAnomalyAnalyzer speedAnalyzer;
 
     public AnalysisWorkerController(VirtualWorkerPoolManager workerPoolManager,
                                     AnalyticalResultPublisher resultPublisher,
                                     WorkerTelemetryPublisher telemetryPublisher,
                                     DelayAndPunctualityAnalyzer delayAnalyzer,
-                                    HeadwayBunchingAnalyzer bunchingAnalyzer) {
+                                    HeadwayBunchingAnalyzer bunchingAnalyzer,
+                                    SpeedAndTelemetryAnomalyAnalyzer speedAnalyzer) {
         this.workerPoolManager = workerPoolManager;
         this.resultPublisher = resultPublisher;
         this.telemetryPublisher = telemetryPublisher;
         this.delayAnalyzer = delayAnalyzer;
         this.bunchingAnalyzer = bunchingAnalyzer;
+        this.speedAnalyzer = speedAnalyzer;
     }
 
     @Scheduled(fixedRate = 5000)
@@ -86,10 +90,7 @@ public class AnalysisWorkerController {
             DelayAndPunctualityAnalyzer.DelayAndPunctualityResult delayMetrics = delayAnalyzer.analyze(events);
             double maxDelay = delayMetrics.maxDelaySeconds();
             HeadwayBunchingAnalyzer.BunchingResult bunchingMetrics = bunchingAnalyzer.analyze(events);
-            double avgSpeed = events.stream()
-                    .mapToDouble(e -> e.speedMps() != null ? e.speedMps() : 0.0)
-                    .average()
-                    .orElse(0.0);
+            SpeedAndTelemetryAnomalyAnalyzer.SpeedAnalysisResult speedMetrics = speedAnalyzer.analyze(events);
 
             List<AnalyticalResultMessage.DetectedAnomaly> anomalies = new ArrayList<>();
             if (maxDelay > 300) {
@@ -123,8 +124,8 @@ public class AnalysisWorkerController {
                     maxDelay,
                     Math.round(delayMetrics.onTimePercentage() * 10.0) / 10.0,
                     bunchingMetrics.bunchedVehiclePairsCount(),
-                    avgSpeed < 2.0 ? 1 : 0,
-                    Math.round(avgSpeed * 10.0) / 10.0,
+                    speedMetrics.stalledOrAnomalyVehiclesCount(),
+                    Math.round(speedMetrics.averageSpeedMps() * 10.0) / 10.0,
                     durationMs,
                     Instant.now(),
                     anomalies

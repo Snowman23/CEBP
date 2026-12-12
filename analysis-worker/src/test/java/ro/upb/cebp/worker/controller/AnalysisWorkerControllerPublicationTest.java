@@ -18,6 +18,7 @@ import ro.upb.cebp.worker.messaging.WorkerTelemetryPublisher;
 import ro.upb.cebp.worker.pool.VirtualWorkerPoolManager;
 import ro.upb.cebp.worker.processors.DelayAndPunctualityAnalyzer;
 import ro.upb.cebp.worker.processors.HeadwayBunchingAnalyzer;
+import ro.upb.cebp.worker.processors.SpeedAndTelemetryAnomalyAnalyzer;
 
 import java.util.concurrent.CompletableFuture;
 
@@ -43,7 +44,8 @@ class AnalysisWorkerControllerPublicationTest {
         Mockito.when(telemetryKafka.send(any(String.class), any(String.class), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         controller = new AnalysisWorkerController(pool, publisher, new WorkerTelemetryPublisher(telemetryKafka),
-                new DelayAndPunctualityAnalyzer(), new HeadwayBunchingAnalyzer());
+                new DelayAndPunctualityAnalyzer(), new HeadwayBunchingAnalyzer(),
+                new SpeedAndTelemetryAnomalyAnalyzer());
     }
 
     @Test
