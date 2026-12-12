@@ -2,10 +2,7 @@ package ro.upb.cebp.worker.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.web.bind.annotation.*;
 import ro.upb.cebp.common.dto.ScaleWorkerPoolRequest;
@@ -13,11 +10,11 @@ import ro.upb.cebp.common.enums.*;
 import ro.upb.cebp.common.events.AnalyticalJobMessage;
 import ro.upb.cebp.common.events.AnalyticalResultMessage;
 import ro.upb.cebp.common.events.NormalizedTransitEvent;
-import ro.upb.cebp.common.events.WorkerTelemetryMessage;
 import ro.upb.cebp.common.fixtures.SampleTransitFixtures;
 import ro.upb.cebp.common.topics.KafkaTopics;
 import ro.upb.cebp.worker.messaging.AnalyticalResultPublisher;
 import ro.upb.cebp.worker.messaging.ResultPublicationException;
+import ro.upb.cebp.worker.messaging.WorkerTelemetryPublisher;
 import ro.upb.cebp.worker.pool.VirtualWorkerPoolManager;
 
 import java.time.Instant;
@@ -34,18 +31,16 @@ import java.util.concurrent.CompletionException;
 @Tag(name = "Analysis Worker Pool Control", description = "Scale virtual worker instances, simulate worker crashes, and inject standalone test jobs")
 public class AnalysisWorkerController {
 
-    private static final Logger log = LoggerFactory.getLogger(AnalysisWorkerController.class);
-
-    private final KafkaTemplate<String, Object> kafkaTemplate;
     private final VirtualWorkerPoolManager workerPoolManager;
     private final AnalyticalResultPublisher resultPublisher;
+    private final WorkerTelemetryPublisher telemetryPublisher;
 
-    public AnalysisWorkerController(KafkaTemplate<String, Object> kafkaTemplate,
-                                    VirtualWorkerPoolManager workerPoolManager,
-                                    AnalyticalResultPublisher resultPublisher) {
-        this.kafkaTemplate = kafkaTemplate;
+    public AnalysisWorkerController(VirtualWorkerPoolManager workerPoolManager,
+                                    AnalyticalResultPublisher resultPublisher,
+                                    WorkerTelemetryPublisher telemetryPublisher) {
         this.workerPoolManager = workerPoolManager;
         this.resultPublisher = resultPublisher;
+        this.telemetryPublisher = telemetryPublisher;
     }
 
     @Scheduled(fixedRate = 5000)
@@ -55,21 +50,12 @@ public class AnalysisWorkerController {
             if (entry.getValue() == WorkerStatus.DEAD) {
                 continue; // Simulated crashed worker stops sending heartbeats!
             }
-            WorkerTelemetryMessage hb = new WorkerTelemetryMessage(
+            telemetryPublisher.publishHeartbeat(
                     entry.getKey(),
-                    TelemetryEventType.HEARTBEAT,
                     entry.getValue(),
-                    null,
-                    null,
                     workerPoolManager.getProcessedJobs(entry.getKey()),
                     workerPoolManager.getFailedJobs(entry.getKey()),
-                    null,
-                    now
-            );
-            try {
-                kafkaTemplate.send(KafkaTopics.WORKER_TELEMETRY, entry.getKey(), hb);
-            } catch (Exception ignored) {
-            }
+                    now);
         }
     }
 
@@ -148,21 +134,13 @@ public class AnalysisWorkerController {
             awaitPublication(result);
             workerPoolManager.recordJobCompleted(assignedWorker);
 
-            try {
-                kafkaTemplate.send(KafkaTopics.WORKER_TELEMETRY, assignedWorker, new WorkerTelemetryMessage(
-                        assignedWorker,
-                        TelemetryEventType.JOB_COMPLETED,
-                        WorkerStatus.ACTIVE,
-                        job.jobId(),
-                        durationMs,
-                        workerPoolManager.getProcessedJobs(assignedWorker),
-                        workerPoolManager.getFailedJobs(assignedWorker),
-                        null,
-                        Instant.now()
-                ));
-            } catch (Exception e) {
-                log.warn("Kafka broker not reachable; telemetry not sent: {}", e.getMessage());
-            }
+            // Best-effort: the publisher never throws, so telemetry cannot turn a finished job into a failed one.
+            telemetryPublisher.publishJobCompleted(
+                    assignedWorker,
+                    job.jobId(),
+                    durationMs,
+                    workerPoolManager.getProcessedJobs(assignedWorker),
+                    workerPoolManager.getFailedJobs(assignedWorker));
             return result;
         } catch (RuntimeException | Error exception) {
             workerPoolManager.recordJobFailed(assignedWorker);
