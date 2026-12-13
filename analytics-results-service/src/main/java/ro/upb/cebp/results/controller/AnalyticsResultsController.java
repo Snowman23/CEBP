@@ -20,9 +20,11 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
 
 /**
  * Member 3 Starter Results Projection Controller.
@@ -41,8 +43,8 @@ public class AnalyticsResultsController {
     private final AtomicLong totalEvents = new AtomicLong(0);
 
     public AnalyticsResultsController() {
-        // Seed initial Sydney TfNSW result so Member 4's MCP Server & Web UI have immediate data on startup
-        ingestResult(SampleTransitFixtures.sampleAnalyticalResult("worker-1"));
+        // Seed initial analytical results across all configured transit systems on equal footing
+        SampleTransitFixtures.sampleAnalyticalResults("worker-1").forEach(this::ingestResult);
     }
 
     @KafkaListener(topics = KafkaTopics.ANALYTICS_RESULTS, groupId = "analytics-results-group")
@@ -117,6 +119,13 @@ public class AnalyticsResultsController {
         long highSeverity = anomalies.stream()
                 .filter(a -> a.severity() == AnomalySeverity.HIGH || a.severity() == AnomalySeverity.CRITICAL)
                 .count();
+        Map<String, Double> averageDelayBySource = routeSummaries.values().stream()
+                .collect(Collectors.groupingBy(
+                        r -> r.source().name(),
+                        TreeMap::new,
+                        Collectors.averagingDouble(RouteAnalyticsSummaryDto::averageDelaySeconds)
+                ));
+        averageDelayBySource.replaceAll((source, delay) -> Math.round(delay * 10.0) / 10.0);
 
         return new TransitOverviewDto(
                 totalBatches.get(),
@@ -125,7 +134,7 @@ public class AnalyticsResultsController {
                 Math.round(avgDelay * 10.0) / 10.0,
                 Math.round(avgOnTime * 10.0) / 10.0,
                 (int) highSeverity,
-                Map.of("TFNSW", Math.round(avgDelay * 10.0) / 10.0, "TFL", 95.0, "HSL", 42.0),
+                averageDelayBySource,
                 Instant.now()
         );
     }

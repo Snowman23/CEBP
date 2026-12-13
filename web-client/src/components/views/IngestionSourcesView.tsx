@@ -44,34 +44,18 @@ export const IngestionSourcesView: React.FC<IngestionSourcesViewProps> = ({
   onOpenSimulationLab,
   busyAction
 }) => {
-  const hslSource = sources.find((s) => s.source === 'HSL');
-  const reportedRate =
-    sourceDiagnostics?.HSL?.rateLimit ??
-    ingestStatus?.hslRateLimit ??
-    hslSource?.rateLimitPerSecond ??
-    null;
-  const clampedReportedRate =
-    reportedRate !== null && Number.isFinite(reportedRate)
-      ? Math.max(1, Math.min(500, Math.round(reportedRate)))
-      : null;
-  const [hslRateLimit, setHslRateLimit] = useState<number>(clampedReportedRate ?? 50);
-  const [hslDirty, setHslDirty] = useState<boolean>(false);
+  const [rateLimits, setRateLimits] = useState<Record<string, number>>({});
+  const [rateDirty, setRateDirty] = useState<Record<string, boolean>>({});
   const [outboxOpen, setOutboxOpen] = useState<boolean>(false);
   const [pollingSource, setPollingSource] = useState<TransitSource | null>(null);
 
-  useEffect(() => {
-    if (!hslDirty && clampedReportedRate !== null) {
-      setHslRateLimit(clampedReportedRate);
-    }
-  }, [clampedReportedRate, hslDirty]);
-
-  const isRateUnchanged = reportedRate !== null && hslRateLimit === Math.round(reportedRate);
-  const showUnsavedBadge = hslDirty || (reportedRate !== null && hslRateLimit !== Math.round(reportedRate));
-
-  function handleRateLimitChange(rawValue: string) {
+  function handleRateLimitChange(sourceKey: string, rawValue: string, reported: number | null) {
     const next = Math.max(1, Math.min(500, Number(rawValue) || 1));
-    setHslRateLimit(next);
-    setHslDirty(reportedRate === null ? true : next !== Math.round(reportedRate));
+    setRateLimits((prev) => ({ ...prev, [sourceKey]: next }));
+    setRateDirty((prev) => ({
+      ...prev,
+      [sourceKey]: reported === null ? true : next !== reported
+    }));
   }
 
   return (
@@ -128,23 +112,40 @@ export const IngestionSourcesView: React.FC<IngestionSourcesViewProps> = ({
       ) : (
         <section className="grid-2" style={{ alignItems: 'start' }}>
           {sources.map((src) => {
-            const isInitialScope = src.source === 'TFNSW';
-            const noLiveConnector = src.source === 'MTA' || src.source === 'SIMULATOR';
+            const noLiveConnector = src.toggleable === false || src.source === 'SIMULATOR';
             const canPollNow =
               isAdmin &&
               Boolean(onPollSource) &&
               src.enabled &&
-              (src.source === 'TFNSW' || src.source === 'TFL');
+              (src.supportsManualPoll ?? (src.source !== 'HSL' && src.source !== 'SIMULATOR'));
+            const supportsRateLimit = src.supportsRateLimit ?? src.source === 'HSL';
             const diag = sourceDiagnostics?.[src.source];
             const isPollingThis =
               busyAction === 'Poll Source' && (pollingSource === null || pollingSource === src.source);
+            const rawReportedRate =
+              diag?.rateLimit ??
+              src.rateLimitPerSecond ??
+              (src.source === 'HSL' ? ingestStatus?.hslRateLimit : null) ??
+              null;
+            const clampedReportedRate =
+              rawReportedRate !== null && Number.isFinite(rawReportedRate)
+                ? Math.max(1, Math.min(500, Math.round(rawReportedRate)))
+                : null;
+            const currentRateLimit = rateDirty[src.source]
+              ? (rateLimits[src.source] ?? clampedReportedRate ?? 50)
+              : (clampedReportedRate ?? rateLimits[src.source] ?? 50);
+            const isRateUnchanged =
+              clampedReportedRate !== null && currentRateLimit === clampedReportedRate;
+            const showUnsavedBadge =
+              Boolean(rateDirty[src.source]) ||
+              (clampedReportedRate !== null && currentRateLimit !== clampedReportedRate);
 
             return (
               <div
                 key={src.source}
                 className="card"
                 style={{
-                  borderColor: isInitialScope ? 'var(--citron-border)' : 'var(--border-subtle)',
+                  borderColor: 'var(--border-subtle)',
                   display: 'flex',
                   flexDirection: 'column',
                   justifyContent: 'space-between',
@@ -155,8 +156,7 @@ export const IngestionSourcesView: React.FC<IngestionSourcesViewProps> = ({
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span className={`dot ${src.enabled ? 'online pulse-dot' : 'offline'}`} />
-                      <h3 style={{ fontSize: 15 }}>{sourceCityLabel(src.source)}</h3>
-                      {isInitialScope && <span className="badge badge-citron">INITIAL SCOPE</span>}
+                      <h3 style={{ fontSize: 15 }}>{sourceCityLabel(src.source, src.displayName)}</h3>
                       {noLiveConnector && (
                         <span
                           className="badge badge-ochre"
@@ -255,7 +255,7 @@ export const IngestionSourcesView: React.FC<IngestionSourcesViewProps> = ({
                       >
                         {diag.consecutiveFailures} fail
                       </span>
-                      {src.source === 'HSL' &&
+                      {supportsRateLimit &&
                         diag.mqttDroppedThisProcess !== null &&
                         diag.mqttDroppedThisProcess !== undefined && (
                         <span
@@ -284,7 +284,7 @@ export const IngestionSourcesView: React.FC<IngestionSourcesViewProps> = ({
                   </div>
                 )}
 
-                {src.source === 'HSL' && isAdmin && (
+                {supportsRateLimit && isAdmin && (
                   <div
                     style={{
                       padding: '9px 11px',
@@ -307,12 +307,15 @@ export const IngestionSourcesView: React.FC<IngestionSourcesViewProps> = ({
                           color: 'var(--text-secondary)'
                         }}
                       >
-                        <Gauge size={13} color="var(--citron-text)" /> MQTT Rate Limit (events/s)
+                        <Gauge size={13} color="var(--citron-text)" />{' '}
+                        {src.protocol === 'MQTT' || src.source === 'HSL'
+                          ? 'MQTT Rate Limit (events/s)'
+                          : 'Stream Rate Limit (events/s)'}
                       </span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         {showUnsavedBadge && <span className="badge badge-citron">Unsaved</span>}
                         <span className="mono" style={{ fontSize: 12, color: 'var(--citron-text)', fontWeight: 700 }}>
-                          {hslRateLimit} ev/s
+                          {currentRateLimit} ev/s
                         </span>
                       </div>
                     </div>
@@ -321,10 +324,10 @@ export const IngestionSourcesView: React.FC<IngestionSourcesViewProps> = ({
                         type="range"
                         min={1}
                         max={500}
-                        value={hslRateLimit}
-                        onChange={(e) => handleRateLimitChange(e.target.value)}
+                        value={currentRateLimit}
+                        onChange={(e) => handleRateLimitChange(src.source, e.target.value, clampedReportedRate)}
                         style={{ flex: 1, minWidth: 120, accentColor: 'var(--citron)' }}
-                        aria-label="HSL MQTT rate limit slider"
+                        aria-label={`${src.source} MQTT rate limit slider`}
                       />
                       <input
                         type="number"
@@ -332,18 +335,21 @@ export const IngestionSourcesView: React.FC<IngestionSourcesViewProps> = ({
                         max={500}
                         className="input mono"
                         style={{ width: 76, padding: '4px 8px' }}
-                        value={hslRateLimit}
-                        onChange={(e) => handleRateLimitChange(e.target.value)}
-                        aria-label="HSL MQTT rate limit numeric input"
+                        value={currentRateLimit}
+                        onChange={(e) => handleRateLimitChange(src.source, e.target.value, clampedReportedRate)}
+                        aria-label={`${src.source} MQTT rate limit numeric input`}
                       />
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
                         disabled={busyAction !== null || isRateUnchanged}
                         onClick={async () => {
-                          const ok = await onToggleSource('HSL', { enabled: src.enabled, rateLimit: hslRateLimit });
+                          const ok = await onToggleSource(src.source, {
+                            enabled: src.enabled,
+                            rateLimit: currentRateLimit
+                          });
                           if (ok === true) {
-                            setHslDirty(false);
+                            setRateDirty((prev) => ({ ...prev, [src.source]: false }));
                           }
                         }}
                       >

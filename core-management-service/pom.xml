@@ -12,12 +12,16 @@
 
     <artifactId>core-management-service</artifactId>
     <name>CEBP 1 - Core Management Service (Member 1)</name>
-    <description>Owns the Single Source of Truth DB (core_db), ingests TfNSW/TfL/HSL transit streams, and publishes to Kafka</description>
+    <description>Owns the Single Source of Truth DB (core_db), ingests TfNSW/TfL/HSL/MTA and extensible transit connectors, and publishes to Kafka</description>
 
     <dependencies>
         <dependency>
             <groupId>ro.upb.cebp</groupId>
             <artifactId>common-events</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.mobilitydata</groupId>
+            <artifactId>gtfs-realtime-bindings</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

@@ -11,7 +11,7 @@ class LiveTflSmokeTest {
         var batch = new TflStopArrivalsConnector(new TransitHttpClient(), new TransitNormalizer(),
                 "https://api.tfl.gov.uk", "940GZZLUOXC").poll();
         assertThat(batch.mode()).isEqualTo("LIVE");
-        assertThat(batch.events()).allSatisfy(event -> {
+        assertThat(batch.events()).isNotEmpty().allSatisfy(event -> {
             assertThat(event.source()).isEqualTo(TransitSource.TFL);
             assertThat(event.routeId()).isNotBlank(); assertThat(event.expectedArrival()).isNotNull();
         });

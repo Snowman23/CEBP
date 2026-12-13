@@ -21,12 +21,12 @@ export WORKER_MANAGER_BASE_URL=http://localhost:8082
 java -jar core-management-service/target/core-management-service-0.1.0-SNAPSHOT.jar
 ```
 
-The default Worker Manager hostname is `worker-manager-service` for Compose. `TFNSW_API_KEY` enables Sydney live requests; without it Sydney uses deterministic synthetic replay. `CORE_BACKGROUND_ENABLED=false` disables scheduled polling, MQTT connection management, delivery retries and scaling retries for controlled tests. Manual endpoints still work.
+The default Worker Manager hostname is `worker-manager-service` for Compose. `TFNSW_API_KEY` enables authenticated Sydney (TfNSW) live requests, while TfL, HSL, and MTA GTFS-RT ingest keylessly; whenever credentials are absent or live endpoints are offline/unreachable, each connector falls back to deterministic synthetic seed replay (`TransitSeedReplayGenerator`). `CORE_BACKGROUND_ENABLED=false` disables scheduled polling, MQTT connection management, delivery retries and scaling retries for controlled tests. Manual endpoints still work.
 
 Open `http://localhost:8081/swagger-ui.html` or `/v3/api-docs`. Try:
 
-1. `GET /api/v1/sources` to see real persisted source state.
-2. `POST /api/v1/ingest/simulate-burst?eventCount=50&sydneyOnly=true`.
+1. `GET /api/v1/sources` to see real persisted source state and `SourceStatusDto` connector capabilities.
+2. `POST /api/v1/ingest/simulate-burst?eventCount=50[&source=TFNSW|TFL|HSL|MTA]` (omit `source` for a balanced multi-network burst, or target a specific source).
 3. `GET /api/v1/ingest/status` and `/api/v1/ingest/pending` to inspect confirmed deliveries and outstanding retries.
 4. `POST /api/v1/sources/HSL/toggle?enabled=true&rateLimit=50` to set MQTT admission rate (1–500 events/sec).
 5. Create a proposal using the existing shared request DTO, then POST its `/approve` or `/reject` endpoint. The existing `/status?status=APPROVED` endpoint is also preserved.
@@ -45,15 +45,16 @@ Open `http://localhost:8081/swagger-ui.html` or `/v3/api-docs`. Try:
 
 ## Connectors and normalization
 
-- TfNSW polls configurable stops (`cebp.tfnsw.stops`) through the JSON Departure Monitor with the documented authorization header. Missing credentials use replay. HTTP/parsing failure, including 401/429, activates replay and records a sanitized warning with backoff.
-- `sample-data/tfnsw-seed-events.json` is an authored synthetic Sydney seed, **not a recording of live operations**. It covers T1/T2/T4/T8, 333/380/M52 and F1. Historical route labels support the assignment; they are not current service advice. The same start time, run ID and count produce identical events. Scheduled batches use deterministic 15-second time slots.
-- TfL polls configurable stops (`cebp.tfl.stops`) every 15 seconds. Predictions without a published timetable do not imply known delays: delay and GPS/speed remain null when unavailable.
-- HSL uses Paho MQTT with configurable broker URL (`HSL_MQTT_BROKER_URL`), reconnect backoff, subscription to `/hfp/v2/journey/ongoing/vp/#`, and configurable sampling. Excess messages are counted and dropped before persistence; MQTT QoS 0 is not lossless ingestion. Persisted events still have durable Kafka retries.
-- HSL's documented `dl` sign is opposite to the project notes: negative means late. Normalization negates it so CEBP delaySeconds is positive for lateness. Unknown telemetry remains null.
-- Sources can be paused; paused HTTP sources stop polling and MQTT messages are ignored. The MQTT connection closes on the next maintenance tick. An already in-flight event can finish while a pause is requested.
-- MTA and binary GTFS-RT are not implemented. They are secondary/optional under the JSON-first simplification. MTA is listed disabled and cannot be enabled accidentally.
+- **Pluggable `TransitConnector` SPI**: All 4 equal transit connectors (`TFNSW`, `TFL`, `HSL`, `MTA`) implement `TransitConnector` and advertise metadata/capabilities via `SourceStatusDto` on `GET /api/v1/sources`. Adding another transit system only requires registering a new `TransitConnector` Spring bean (and optional seed dataset) without modifying downstream services or UI code.
+- **TfNSW (`TFNSW`)**: Polls configurable stops (`cebp.tfnsw.stops`) through the JSON Departure Monitor with the documented authorization header. Missing credentials or HTTP/parsing failures (including 401/429) activate deterministic seed replay and record a sanitized warning with backoff.
+- **TfL (`TFL`)**: Polls configurable stops (`cebp.tfl.stops`) every 15 seconds, falling back to deterministic seed replay when offline or unreachable. Predictions without a published timetable do not imply known delays: delay and GPS/speed remain null when unavailable.
+- **HSL (`HSL`)**: Uses Paho MQTT with configurable broker URL (`HSL_MQTT_BROKER_URL`), reconnect backoff, subscription to `/hfp/v2/journey/ongoing/vp/#`, and configurable rate limiting (1–500 events/sec), falling back to deterministic seed replay when offline. Excess messages are counted and dropped before persistence; MQTT QoS 0 is not lossless ingestion, while persisted events still have durable Kafka retries.
+- **HSL `dl` normalization**: HSL's documented `dl` sign is opposite to the project notes: negative means late. Normalization negates it so CEBP `delaySeconds` is positive for lateness. Unknown telemetry remains null.
+- **MTA (`MTA` — `MtaGtfsRtConnector`)**: Polls keyless MTA GTFS-Realtime Protobuf subway feeds (`com.google.transit:gtfs-realtime-bindings`), normalizing trip updates/vehicle positions into `NormalizedTransitEvent` and falling back to deterministic seed replay when offline or unreachable.
+- **Deterministic Seed Replay (`TransitSeedReplayGenerator`)**: Authored synthetic seed datasets cover all 4 networks under `sample-data/` (`tfnsw-seed-events.json`, `tfl-seed-events.json`, `hsl-seed-events.json`, `mta-seed-events.json`)—not recordings of live operations. The same start time, run ID, source, and count produce identical events, and scheduled batches use deterministic 15-second time slots.
+- **Source Lifecycle**: Sources can be paused; paused HTTP sources stop polling and MQTT messages are ignored. The MQTT connection closes on the next maintenance tick. An already in-flight event can finish while a pause is requested.
 
-References: [TfNSW Departure Monitor](https://opendata.transport.nsw.gov.au/developers/api-basics), [TfL example requests](https://content.tfl.gov.uk/example-api-requests.pdf), [HSL HFP fields and MQTT protocol](https://digitransit.fi/en/developers/apis/5-realtime-api/vehicle-positions/high-frequency-positioning/).
+References: [TfNSW Departure Monitor](https://opendata.transport.nsw.gov.au/developers/api-basics), [TfL example requests](https://content.tfl.gov.uk/example-api-requests.pdf), [HSL HFP fields and MQTT protocol](https://digitransit.fi/en/developers/apis/5-realtime-api/vehicle-positions/high-frequency-positioning/), [MTA Real-Time Data Feeds](https://new.mta.info/developers).
 
 ## Proposal workflow and integration limits
 

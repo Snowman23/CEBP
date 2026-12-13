@@ -299,8 +299,23 @@ describe('All 5 views smoke tests (offline & populated)', () => {
     expect(screen.getByText(/1-Click Demo Scenarios/i)).toBeInTheDocument();
   });
 
-  it('IngestionSourcesView scopes MQTT dropped metric to HSL only and shows Polling... state', () => {
-    const sources = mockEngine.getSources();
+  it('IngestionSourcesView scopes MQTT dropped metric to HSL only, shows Polling... state, renders 4 equal systems without INITIAL SCOPE, and handles custom 5th source', () => {
+    const sources = [
+      ...mockEngine.getSources(),
+      {
+        source: 'STIB',
+        displayName: 'STIB Brussels',
+        enabled: true,
+        mode: 'LIVE_REST_JSON',
+        ingestedEventsCount: 420,
+        lastEventAt: '2026-12-07T10:00:00Z',
+        endpointSummary: 'https://stib.example/gtfs',
+        protocol: 'REST_JSON',
+        toggleable: true,
+        supportsManualPoll: true,
+        supportsRateLimit: false
+      }
+    ];
     const diagBase = {
       lastError: null,
       lastAttemptAt: '2026-12-07T10:00:00Z',
@@ -318,7 +333,9 @@ describe('All 5 views smoke tests (offline & populated)', () => {
         sourceDiagnostics={{
           TFNSW: { ...diagBase, source: 'TFNSW' },
           TFL: { ...diagBase, source: 'TFL' },
-          HSL: { ...diagBase, source: 'HSL' }
+          HSL: { ...diagBase, source: 'HSL' },
+          MTA: { ...diagBase, source: 'MTA' },
+          STIB: { ...diagBase, source: 'STIB' }
         }}
         isAdmin={true}
         isOffline={false}
@@ -329,8 +346,73 @@ describe('All 5 views smoke tests (offline & populated)', () => {
       />
     );
 
+    expect(screen.queryByText('INITIAL SCOPE')).not.toBeInTheDocument();
+    expect(screen.queryByText('NO LIVE CONNECTOR')).not.toBeInTheDocument();
+    expect(screen.getByText('New York · MTA')).toBeInTheDocument();
+    expect(screen.getAllByText('STIB Brussels').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/17 MQTT dropped/i)).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: /Polling\.\.\./i }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByRole('button', { name: /Polling\.\.\./i })).toHaveLength(4);
+  });
+
+  it('TransitAnalyticsView dynamically discovers and filters a 5th custom source (STIB)', () => {
+    const baseOverview = mockEngine.getOverview();
+    const customRoutes = [
+      ...mockEngine.getRoutes(),
+      {
+        source: 'STIB',
+        transportMode: 'TRAM' as const,
+        routeId: 'T92',
+        routeName: 'STIB Tram 92 Schaerbeek - Fort-Jaco',
+        analyzedEventsCount: 150,
+        averageDelaySeconds: 95.0,
+        p95DelaySeconds: 180.0,
+        maxDelaySeconds: 220.0,
+        onTimePercentage: 88.5,
+        bunchedVehiclesCount: 0,
+        speedAnomaliesCount: 0,
+        averageSpeedMps: 9.2,
+        healthStatus: 'HEALTHY',
+        lastUpdatedAt: '2026-12-07T10:00:00Z'
+      }
+    ];
+
+    render(
+      <TransitAnalyticsView
+        overview={{
+          ...baseOverview,
+          averageDelayBySource: { ...baseOverview.averageDelayBySource, STIB: 95.0 }
+        }}
+        routes={customRoutes}
+        anomalies={mockEngine.getAnomalies()}
+        sources={[
+          ...mockEngine.getSources(),
+          {
+            source: 'STIB',
+            displayName: 'STIB Brussels',
+            enabled: true,
+            mode: 'LIVE_REST_JSON',
+            ingestedEventsCount: 150,
+            lastEventAt: '2026-12-07T10:00:00Z',
+            endpointSummary: 'https://stib.example/gtfs',
+            toggleable: true,
+            supportsManualPoll: true,
+            supportsRateLimit: false
+          }
+        ]}
+        sseStatus="simulated"
+        sseEventCount={1}
+        lastSseRoute={null}
+        ssePaused={false}
+        onToggleSsePaused={vi.fn()}
+        onAskAiForAnomaly={vi.fn()}
+      />
+    );
+
+    const stibFilter = screen.getByRole('button', { name: /STIB Brussels/i });
+    expect(stibFilter).toBeInTheDocument();
+    fireEvent.click(stibFilter);
+    expect(screen.getByText('STIB Tram 92 Schaerbeek - Fort-Jaco')).toBeInTheDocument();
+    expect(screen.queryByText('T1 North Shore & Western Line')).not.toBeInTheDocument();
   });
 
   it('WorkerClusterView renders DLQ/auto-retry badges, worker/time columns, DRAINING state, stepper bounds, and Scaling...', () => {
@@ -543,7 +625,93 @@ describe('All 5 views smoke tests (offline & populated)', () => {
     ).toBeInTheDocument();
   });
 
-  it('SimulationLabView styles burst status badge, clamps numeric inputs, trims direct job route, and bounds stepper', () => {
+  it('AiAgentMcpView renders agentStatus runtime badges and run engine/trigger/duration diagnostics', () => {
+    render(
+      <AiAgentMcpView
+        mode="live"
+        isOffline={false}
+        proposals={[]}
+        agentStatus={{
+          activeEngine: 'GEMINI_LLM',
+          geminiConfigured: true,
+          geminiModel: 'gemini-2.5-flash',
+          scheduleEnabled: true,
+          intervalMs: 120000,
+          investigationInProgress: false,
+          recordedRunsCount: 1,
+          lastRunAt: '2026-12-13T20:00:00Z',
+          activeMcpSseSessions: 2,
+          registeredMcpToolsCount: 7
+        }}
+        agentRuns={[
+          {
+            runId: 'run-gem-01',
+            timestamp: '2026-12-13T20:00:00Z',
+            mcpToolsInvoked: ['get_worker_cluster_status'],
+            anomaliesInspected: 2,
+            workerQueueDepthInspected: 5,
+            proposalsCreated: [],
+            summary: 'Gemini completed cluster scan.',
+            engineUsed: 'GEMINI_LLM',
+            triggerType: 'MANUAL',
+            durationMs: 420
+          }
+        ]}
+        onRunInvestigation={vi.fn().mockResolvedValue(true)}
+        onUpdateProposalStatus={vi.fn().mockResolvedValue(true)}
+        onFetchProposalExecution={vi.fn().mockResolvedValue(null)}
+        onCallMcpJsonRpc={vi.fn().mockResolvedValue({ jsonrpc: '2.0', id: 1, result: { tools: [] } })}
+        busyAction={null}
+      />
+    );
+
+    expect(screen.getAllByText('GEMINI_LLM').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/gemini-2\.5-flash/i)).toBeInTheDocument();
+    expect(screen.getByText(/7 MCP tools/i)).toBeInTheDocument();
+    expect(screen.getByText(/2 SSE session\(s\)/i)).toBeInTheDocument();
+    expect(screen.getByText('MANUAL')).toBeInTheDocument();
+    expect(screen.getByText('420ms')).toBeInTheDocument();
+  });
+
+  it('McpPlaygroundPanel displays an alert banner when tools/call returns result.isError=true', async () => {
+    const simpleTool = {
+      name: 'get_worker_cluster_status',
+      description: 'Fetch cluster status',
+      inputSchema: { type: 'object', properties: {} }
+    };
+
+    const onCallMcpJsonRpc = vi
+      .fn()
+      .mockResolvedValueOnce({ jsonrpc: '2.0', id: 1, result: {} })
+      .mockResolvedValueOnce({ jsonrpc: '2.0', id: 2, result: { tools: [simpleTool] } })
+      .mockResolvedValueOnce({
+        jsonrpc: '2.0',
+        id: 3,
+        result: {
+          isError: true,
+          content: [{ type: 'text', text: '{"error":"Worker Manager unreachable at :8082"}' }]
+        }
+      });
+
+    render(
+      <McpPlaygroundPanel
+        mode="live"
+        isOffline={false}
+        isActive={true}
+        onCallMcpJsonRpc={onCallMcpJsonRpc}
+      />
+    );
+
+    await screen.findByText('No parameters required.');
+    fireEvent.click(screen.getByRole('button', { name: /Invoke tools\/call/i }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/MCP Tool Error \(isError: true\)/i);
+    expect(alert).toHaveTextContent(/Worker Manager unreachable at :8082/i);
+  });
+
+  it('SimulationLabView styles burst status badge, clamps numeric inputs, trims direct job route with source, and bounds stepper', () => {
+    const onSimulateBurst = vi.fn().mockResolvedValue(true);
     const onDevInjectJob = vi.fn().mockResolvedValue(true);
     const cluster = { ...mockEngine.getClusterStatus(), activeWorkersCount: 1 };
 
@@ -557,7 +725,7 @@ describe('All 5 views smoke tests (offline & populated)', () => {
           requestedCount: 200,
           publishedToKafka: 120
         }}
-        onSimulateBurst={vi.fn().mockResolvedValue(true)}
+        onSimulateBurst={onSimulateBurst}
         onKillWorker={vi.fn().mockResolvedValue(true)}
         onScalePoolDirect={vi.fn().mockResolvedValue(true)}
         onDevInjectRawEvents={vi.fn().mockResolvedValue(true)}
@@ -571,6 +739,15 @@ describe('All 5 views smoke tests (offline & populated)', () => {
 
     expect(screen.getByText('PARTIAL')).toHaveClass('badge-ochre');
 
+    const burstTargetSelect = screen.getByLabelText(/Target burst source/i);
+    expect(burstTargetSelect).toHaveValue('ALL');
+    fireEvent.click(screen.getByRole('button', { name: /Send Burst/i }));
+    expect(onSimulateBurst).toHaveBeenCalledWith(200, 'ALL');
+
+    fireEvent.change(burstTargetSelect, { target: { value: 'MTA' } });
+    fireEvent.click(screen.getByRole('button', { name: /Send Burst/i }));
+    expect(onSimulateBurst).toHaveBeenCalledWith(200, 'MTA');
+
     const burstInput = screen.getByLabelText(/Custom burst event count/i);
     fireEvent.change(burstInput, { target: { value: '99999' } });
     expect(burstInput).toHaveValue(5000);
@@ -579,15 +756,20 @@ describe('All 5 views smoke tests (offline & populated)', () => {
     fireEvent.change(rawInput, { target: { value: '5000' } });
     expect(rawInput).toHaveValue(1000);
 
+    const jobSourceSelect = screen.getByLabelText(/Direct test job source/i);
     const routeInput = screen.getByLabelText(/Direct test job route ID/i);
     const runJobBtn = screen.getByRole('button', { name: /Run Test Job/i });
+    fireEvent.change(jobSourceSelect, { target: { value: 'TFL' } });
+    expect(routeInput).toHaveValue('victoria');
+
     fireEvent.change(routeInput, { target: { value: '   ' } });
     expect(runJobBtn).toBeDisabled();
 
+    fireEvent.change(jobSourceSelect, { target: { value: 'TFNSW' } });
     fireEvent.change(routeInput, { target: { value: '  T4  ' } });
     expect(runJobBtn).toBeEnabled();
     fireEvent.click(runJobBtn);
-    expect(onDevInjectJob).toHaveBeenCalledWith('T4');
+    expect(onDevInjectJob).toHaveBeenCalledWith('T4', 'TFNSW');
 
     const decPoolBtn = screen.getByRole('button', { name: /Decrease direct pool target/i });
     const incPoolBtn = screen.getByRole('button', { name: /Increase direct pool target/i });
@@ -607,7 +789,7 @@ describe('All 5 views smoke tests (offline & populated)', () => {
           requestedCount: 200,
           publishedToKafka: 200
         }}
-        onSimulateBurst={vi.fn().mockResolvedValue(true)}
+        onSimulateBurst={onSimulateBurst}
         onKillWorker={vi.fn().mockResolvedValue(true)}
         onScalePoolDirect={vi.fn().mockResolvedValue(true)}
         onDevInjectRawEvents={vi.fn().mockResolvedValue(true)}

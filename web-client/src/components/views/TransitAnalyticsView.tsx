@@ -15,6 +15,7 @@ import {
 import type {
   AnomalySeverity,
   RouteAnalyticsSummaryDto,
+  SourceStatusDto,
   SseStatus,
   TransitAnomalyDto,
   TransitOverviewDto,
@@ -25,7 +26,8 @@ import {
   formatNumber,
   healthBadgeClass,
   safeFixed,
-  severityBadgeClass
+  severityBadgeClass,
+  sourceCityLabel
 } from '../../utils/formatters';
 import { RelativeAge } from '../common/RelativeAge';
 import { RouteDetailDrawer } from './RouteDetailDrawer';
@@ -34,6 +36,7 @@ interface TransitAnalyticsViewProps {
   overview: TransitOverviewDto | null;
   routes: RouteAnalyticsSummaryDto[];
   anomalies: TransitAnomalyDto[];
+  sources?: SourceStatusDto[];
   sseStatus: SseStatus;
   sseEventCount: number;
   lastSseRoute: string | null;
@@ -48,13 +51,7 @@ interface TransitAnalyticsViewProps {
 
 type SortKey = 'averageDelaySeconds' | 'p95DelaySeconds' | 'onTimePercentage';
 
-const CITY_FILTERS: Array<{ id: TransitSource | 'ALL'; label: string }> = [
-  { id: 'ALL', label: 'All Cities' },
-  { id: 'TFNSW', label: 'Sydney · TfNSW' },
-  { id: 'TFL', label: 'London · TfL' },
-  { id: 'HSL', label: 'Helsinki · HSL' },
-  { id: 'MTA', label: 'New York · MTA' }
-];
+const BUILT_IN_SOURCES: TransitSource[] = ['TFNSW', 'TFL', 'HSL', 'MTA'];
 
 const sortBtnStyle = (active: boolean): React.CSSProperties => ({
   background: 'transparent',
@@ -74,6 +71,7 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
   overview,
   routes,
   anomalies,
+  sources,
   sseStatus,
   sseEventCount,
   lastSseRoute,
@@ -140,6 +138,35 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
   const offlineEmpty = isOffline && !isLoading && !overview;
   const kpiMuted = connectingEmpty || offlineEmpty;
   const avgBySource = overview?.averageDelayBySource ?? {};
+  const cityFilters = useMemo(() => {
+    const displayNameBySource = new Map<string, string>();
+    for (const s of sources ?? []) {
+      if (s.source && s.source !== 'SIMULATOR') {
+        displayNameBySource.set(s.source, s.displayName);
+      }
+    }
+
+    const orderedIds: string[] = [...BUILT_IN_SOURCES];
+    const seen = new Set<string>(orderedIds);
+    const addIfNew = (src: string | null | undefined) => {
+      if (!src || src === 'SIMULATOR' || seen.has(src)) return;
+      seen.add(src);
+      orderedIds.push(src);
+    };
+
+    for (const s of sources ?? []) addIfNew(s.source);
+    for (const r of routes) addIfNew(r.source);
+    for (const a of anomalies) addIfNew(a.source);
+    for (const key of Object.keys(avgBySource)) addIfNew(key);
+
+    return [
+      { id: 'ALL' as const, label: 'All Cities' },
+      ...orderedIds.map((id) => ({
+        id: id as TransitSource,
+        label: sourceCityLabel(id, displayNameBySource.get(id))
+      }))
+    ];
+  }, [sources, routes, anomalies, avgBySource]);
   const sseBadgeClass =
     sseStatus === 'connected'
       ? 'badge badge-moss'
@@ -268,7 +295,7 @@ export const TransitAnalyticsView: React.FC<TransitAnalyticsViewProps> = ({
         }}
       >
         <div className="pill-row">
-          {CITY_FILTERS.map((city) => {
+          {cityFilters.map((city) => {
             const delay = city.id !== 'ALL' ? avgBySource[city.id] : undefined;
             const active = sourceFilter === city.id;
             return (

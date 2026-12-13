@@ -1,4 +1,6 @@
-export type TransitSource = 'TFNSW' | 'TFL' | 'HSL' | 'MTA' | 'SIMULATOR';
+export type KnownTransitSource = 'TFNSW' | 'TFL' | 'HSL' | 'MTA' | 'SIMULATOR';
+
+export type TransitSource = KnownTransitSource | (string & {});
 
 export type TransportMode = 'TRAIN' | 'METRO' | 'BUS' | 'TRAM' | 'FERRY';
 
@@ -25,6 +27,10 @@ export interface SourceStatusDto {
   lastEventAt: string | null;
   endpointSummary: string;
   rateLimitPerSecond?: number | null;
+  protocol?: string | null;
+  toggleable?: boolean;
+  supportsManualPoll?: boolean;
+  supportsRateLimit?: boolean;
 }
 
 export interface IngestStatusDto {
@@ -191,6 +197,8 @@ export interface BurstResponse {
   topic: string;
   requestedCount: number;
   publishedToKafka: number;
+  targetSource?: string;
+  sourceDistribution?: Record<string, number>;
   sampleEvent?: Record<string, unknown>;
 }
 
@@ -203,6 +211,22 @@ export interface AgentInvestigationRun {
   proposalsCreated: OperationalProposalDto[];
   summary?: string;
   reasoningSteps?: string[];
+  engineUsed?: string;
+  triggerType?: string;
+  durationMs?: number;
+}
+
+export interface AgentStatusDto {
+  activeEngine: string;
+  geminiConfigured: boolean;
+  geminiModel: string;
+  scheduleEnabled: boolean;
+  intervalMs: number;
+  investigationInProgress: boolean;
+  recordedRunsCount: number;
+  lastRunAt: string | null;
+  activeMcpSseSessions: number;
+  registeredMcpToolsCount: number;
 }
 
 export interface McpToolProperty {

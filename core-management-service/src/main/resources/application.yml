@@ -38,8 +38,14 @@ cebp:
     api-key: ${TFNSW_API_KEY:}
   tfl:
     base-url: https://api.tfl.gov.uk
+    app-key: ${TFL_APP_KEY:}
   hsl:
     mqtt-broker-url: ${HSL_MQTT_BROKER_URL:tcp://mqtt.hsl.fi:1883}
+  mta:
+    base-url: ${MTA_BASE_URL:https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds}
+    feeds: ${MTA_FEEDS:nyct%2Fgtfs-ace,nyct%2Fgtfs,nyct%2Fgtfs-bdfm}
+    api-key: ${MTA_API_KEY:}
+    max-events-per-feed: 25
 
 springdoc:
   swagger-ui:

@@ -58,8 +58,6 @@ public class JobDispatcher {
 
     public AnalyticalJobMessage getInFlight(String jobId) { return inFlight.get(jobId); }
 
-    public Map<String, AnalyticalJobMessage> inFlightJobs() { return Map.copyOf(inFlight); }
-
     public Map<String, Instant> timedOutJobs(Instant now, java.time.Duration timeout) {
         Map<String, Instant> expired = new java.util.HashMap<>();
         dispatchedAt.forEach((id, started) -> {

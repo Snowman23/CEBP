@@ -1,0 +1,10 @@
+[
+  {"route":"550","mode":"BUS","agency":"HSL","stop":"HSL:2222204","name":"Leppävaara","latitude":60.2192,"longitude":24.8135,"towards":"Westendinasema"},
+  {"route":"TRAM-4","mode":"TRAM","agency":"HSL","stop":"HSL:1020411","name":"Lasipalatsi","latitude":60.1704,"longitude":24.9369,"towards":"Munkkiniemi"},
+  {"route":"1040","mode":"BUS","agency":"HSL","stop":"HSL:10401","name":"Kamppi","latitude":60.1685,"longitude":24.9324,"towards":"Kannelmäki"},
+  {"route":"M1","mode":"METRO","agency":"HSL","stop":"HSL:1000002","name":"Rautatientori","latitude":60.1712,"longitude":24.9415,"towards":"Vuosaari"},
+  {"route":"I","mode":"TRAIN","agency":"HSL","stop":"HSL:1000001","name":"Helsinki Central","latitude":60.1719,"longitude":24.9414,"towards":"Airport"},
+  {"route":"600","mode":"BUS","agency":"HSL","stop":"HSL:1000201","name":"Hakaniemi","latitude":60.1797,"longitude":24.9502,"towards":"Helsinki Airport"},
+  {"route":"TRAM-9","mode":"TRAM","agency":"HSL","stop":"HSL:1111401","name":"Pasila","latitude":60.1988,"longitude":24.9336,"towards":"Länsiterminaali"},
+  {"route":"FERRY-19","mode":"FERRY","agency":"HSL","stop":"HSL:1010901","name":"Kauppatori","latitude":60.1674,"longitude":24.9547,"towards":"Suomenlinna"}
+]

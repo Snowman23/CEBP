@@ -33,6 +33,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <springdoc.openapi.version>2.8.5</springdoc.openapi.version>
         <paho.mqtt.version>1.2.5</paho.mqtt.version>
+        <gtfs.rt.bindings.version>0.0.8</gtfs.rt.bindings.version>
     </properties>
 
     <dependencyManagement>
@@ -51,6 +52,11 @@
                 <groupId>org.eclipse.paho</groupId>
                 <artifactId>org.eclipse.paho.client.mqttv3</artifactId>
                 <version>${paho.mqtt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.mobilitydata</groupId>
+                <artifactId>gtfs-realtime-bindings</artifactId>
+                <version>${gtfs.rt.bindings.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

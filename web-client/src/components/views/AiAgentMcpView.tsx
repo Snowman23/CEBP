@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type {
   AgentInvestigationRun,
+  AgentStatusDto,
   DataMode,
   McpJsonRpcResponse,
   McpPrefillRequest,
@@ -36,6 +37,7 @@ interface AiAgentMcpViewProps {
   nowMs?: number;
   proposals: OperationalProposalDto[];
   agentRuns: AgentInvestigationRun[];
+  agentStatus?: AgentStatusDto | null;
   onRunInvestigation: () => Promise<boolean | void>;
   onUpdateProposalStatus: (proposalId: string, status: ProposalStatus) => Promise<boolean | void>;
   onFetchProposalExecution: (proposalId: string) => Promise<ProposalExecutionDto | null>;
@@ -64,6 +66,7 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
   nowMs,
   proposals,
   agentRuns,
+  agentStatus,
   onRunInvestigation,
   onUpdateProposalStatus,
   onFetchProposalExecution,
@@ -464,6 +467,40 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
               {isOffline && <span className="badge badge-terracotta">OFFLINE</span>}
             </div>
 
+            {agentStatus && !isOffline && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  padding: '7px 10px',
+                  marginBottom: 10,
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--bg-inset)',
+                  border: '1px solid var(--border-subtle)',
+                  fontSize: 11.5
+                }}
+              >
+                <span
+                  className={`badge ${agentStatus.activeEngine === 'GEMINI_LLM' ? 'badge-citron' : 'badge-moss'}`}
+                >
+                  {agentStatus.activeEngine}
+                </span>
+                {agentStatus.geminiConfigured && (
+                  <span className="mono" style={{ color: 'var(--text-secondary)' }}>
+                    {agentStatus.geminiModel}
+                  </span>
+                )}
+                <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                  · {agentStatus.registeredMcpToolsCount} MCP tools
+                </span>
+                <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                  · {agentStatus.activeMcpSseSessions} SSE session(s)
+                </span>
+              </div>
+            )}
+
             {isOffline && (
               <div className="auth-error" role="status" style={{ marginBottom: 10 }}>
                 <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
@@ -484,10 +521,30 @@ export const AiAgentMcpView: React.FC<AiAgentMcpViewProps> = ({
                     padding: 12
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
-                    <span className="mono" style={{ fontWeight: 700, color: 'var(--citron-text)', fontSize: 12.5 }}>
-                      {run.runId}
-                    </span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 5 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span className="mono" style={{ fontWeight: 700, color: 'var(--citron-text)', fontSize: 12.5 }}>
+                        {run.runId}
+                      </span>
+                      {run.engineUsed && (
+                        <span
+                          className={`badge ${run.engineUsed.startsWith('GEMINI') ? 'badge-citron' : 'badge-moss'}`}
+                          style={{ fontSize: 10 }}
+                        >
+                          {run.engineUsed}
+                        </span>
+                      )}
+                      {run.triggerType && (
+                        <span className="badge" style={{ fontSize: 10 }}>
+                          {run.triggerType}
+                        </span>
+                      )}
+                      {typeof run.durationMs === 'number' && (
+                        <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                          {run.durationMs}ms
+                        </span>
+                      )}
+                    </div>
                     <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                       {formatTimeShort(run.timestamp)}
                     </span>

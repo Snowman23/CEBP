@@ -45,7 +45,10 @@ export function formatNumber(n: number | null | undefined, fallback = '0'): stri
   return n.toLocaleString();
 }
 
-export function sourceCityLabel(source: TransitSource | string | null | undefined): string {
+export function sourceCityLabel(
+  source: TransitSource | string | null | undefined,
+  displayName?: string | null
+): string {
   switch (source) {
     case 'TFNSW':
       return 'Sydney · TfNSW';
@@ -57,8 +60,10 @@ export function sourceCityLabel(source: TransitSource | string | null | undefine
       return 'New York · MTA';
     case 'SIMULATOR':
       return 'Burst Simulator';
-    default:
-      return source || 'Unknown';
+    default: {
+      const trimmed = displayName?.trim();
+      return trimmed || source || 'Unknown';
+    }
   }
 }
 

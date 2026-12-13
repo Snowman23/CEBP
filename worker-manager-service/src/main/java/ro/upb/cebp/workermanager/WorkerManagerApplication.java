@@ -7,7 +7,9 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.kafka.config.TopicBuilder;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import ro.upb.cebp.common.topics.KafkaTopics;
@@ -23,6 +25,11 @@ public class WorkerManagerApplication {
     public static void main(String[] args) { SpringApplication.run(WorkerManagerApplication.class, args); }
 
     @Bean
+    public NewTopic transitEventsRawTopic() {
+        return TopicBuilder.name(KafkaTopics.TRANSIT_EVENTS_RAW).partitions(6).replicas(1).build();
+    }
+
+    @Bean
     public NewTopic analyticsJobsTopic() {
         return TopicBuilder.name(KafkaTopics.ANALYTICS_JOBS).partitions(6).replicas(1).build();
     }
@@ -35,6 +42,15 @@ public class WorkerManagerApplication {
     @Bean
     public NewTopic analyticsJobsDlqTopic() {
         return TopicBuilder.name(RetryAndDlqManager.DLQ_TOPIC).partitions(3).replicas(1).build();
+    }
+
+    @Bean
+    public TaskScheduler taskScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(4);
+        scheduler.setThreadNamePrefix("wm-sched-");
+        scheduler.initialize();
+        return scheduler;
     }
 
     @Bean

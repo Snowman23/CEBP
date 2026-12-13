@@ -28,6 +28,7 @@ import type {
   ThemeMode,
   TransitSource
 } from './types/cebp';
+import { sourceCityLabel } from './utils/formatters';
 
 function getInitialDataMode(): DataMode {
   return import.meta.env.VITE_DEFAULT_DATA_MODE === 'mock' ? 'mock' : 'live';
@@ -116,6 +117,7 @@ export default function App() {
     anomalies,
     proposals,
     agentRuns,
+    agentStatus,
     metricHistory,
     serviceHealth,
     liveServiceErrors,
@@ -223,16 +225,21 @@ export default function App() {
       { adminOnly: true }
     );
 
-  const handleSimulateBurst = (count: number, sydneyOnly: boolean): Promise<boolean> =>
+  const handleSimulateBurst = (
+    count: number,
+    targetSource: TransitSource | 'ALL' = 'ALL'
+  ): Promise<boolean> =>
     runAction(
       'Simulate Burst',
-      () => client.simulateBurst(count, sydneyOnly),
+      () => client.simulateBurst(count, targetSource),
       (res) => {
         setLastBurst(res);
+        const label =
+          targetSource === 'ALL' ? 'All Systems (Multi-city)' : sourceCityLabel(targetSource);
         pushToast(
           `Published ${res.publishedToKafka} events`,
           'citron',
-          `${sydneyOnly ? 'TfNSW Sydney' : 'Multi-city'} -> ${res.topic}`
+          `${label} -> ${res.topic}`
         );
       },
       { adminOnly: true }
@@ -248,12 +255,13 @@ export default function App() {
       { adminOnly: true }
     );
 
-  const handleDevInjectJob = (routeId: string): Promise<boolean> =>
+  const handleDevInjectJob = (routeId: string, source?: TransitSource): Promise<boolean> =>
     runAction(
       'Dev Direct Job',
-      () => client.devInjectJob(routeId),
+      () => client.devInjectJob(routeId, source),
       () => {
-        pushToast(`Executed direct job for ${routeId}`, 'moss', 'Analysis Worker (:8091)');
+        const targetLabel = source ? `${source}:${routeId}` : routeId;
+        pushToast(`Executed direct job for ${targetLabel}`, 'moss', 'Analysis Worker (:8091)');
       },
       { adminOnly: true }
     );
@@ -553,6 +561,7 @@ export default function App() {
                   overview={overview}
                   routes={routes}
                   anomalies={anomalies}
+                  sources={sources}
                   sseStatus={sseStatus}
                   sseEventCount={sseEventCount}
                   lastSseRoute={lastSseRoute}
@@ -614,6 +623,7 @@ export default function App() {
                   liveDlqJobIds={liveDlqJobIds}
                   proposals={proposals}
                   agentRuns={agentRuns}
+                  agentStatus={agentStatus}
                   onRunInvestigation={handleRunInvestigation}
                   onUpdateProposalStatus={handleUpdateProposalStatus}
                   onFetchProposalExecution={(proposalId) => client.getProposalExecution(proposalId)}

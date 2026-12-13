@@ -18,7 +18,7 @@ import ro.upb.cebp.common.topics.KafkaTopics;
         info = @Info(
                 title = "CEBP Core Management Service API (Member 1)",
                 version = "0.1.0",
-                description = "Single Source of Truth (SSOT) database owner, Public Transit Ingestion (TfNSW Sydney initial scope, TfL London, HSL Helsinki MQTT, NYC MTA), and AI Operational Proposals registry."
+                description = "Single Source of Truth (SSOT) database owner, Public Transit Ingestion across 4 equal systems (TfNSW Sydney, TfL London, HSL Helsinki MQTT, MTA NYC GTFS-RT) via an extensible TransitConnector SPI, and AI Operational Proposals registry."
         )
 )
 public class CoreManagementApplication {

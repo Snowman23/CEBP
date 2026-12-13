@@ -25,29 +25,46 @@ public class RawEventWindowBatcher {
 
     public void accept(NormalizedTransitEvent event) {
         if (event == null) return;
+        List<NormalizedTransitEvent> readyBatch = null;
         synchronized (buffers) {
             String source = event.source() == null ? "UNKNOWN" : event.source().name();
             String route = event.routeId() == null ? "DEFAULT" : event.routeId();
             String key = source + ":" + route;
             List<NormalizedTransitEvent> buffer = buffers.computeIfAbsent(key, ignored -> new ArrayList<>());
             buffer.add(event);
-            if (buffer.size() >= BATCH_SIZE) dispatch(key, buffer);
+            if (buffer.size() >= BATCH_SIZE) {
+                readyBatch = List.copyOf(buffer);
+                buffers.remove(key);
+            }
+        }
+        if (readyBatch != null) {
+            dispatchBatch(readyBatch);
         }
     }
 
     @Scheduled(fixedDelay = 5000)
     public void flushWindow() {
+        List<List<NormalizedTransitEvent>> readyBatches = new ArrayList<>();
         synchronized (buffers) {
-            for (String key : new ArrayList<>(buffers.keySet())) {
-                List<NormalizedTransitEvent> buffer = buffers.get(key);
-                if (buffer != null && !buffer.isEmpty()) dispatch(key, buffer);
+            for (List<NormalizedTransitEvent> buffer : buffers.values()) {
+                if (buffer != null && !buffer.isEmpty()) {
+                    readyBatches.add(List.copyOf(buffer));
+                }
             }
+            buffers.clear();
+        }
+        for (List<NormalizedTransitEvent> batch : readyBatches) {
+            dispatchBatch(batch);
         }
     }
 
-    private void dispatch(String key, List<NormalizedTransitEvent> buffer) {
-        List<NormalizedTransitEvent> batch = List.copyOf(buffer);
-        buffer.clear();
+    public int bufferedKeyCount() {
+        synchronized (buffers) {
+            return buffers.size();
+        }
+    }
+
+    private void dispatchBatch(List<NormalizedTransitEvent> batch) {
         NormalizedTransitEvent first = batch.getFirst();
         dispatcher.createAndDispatch(first.source(), first.routeId(), batch);
     }

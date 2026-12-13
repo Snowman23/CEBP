@@ -4,7 +4,8 @@ import {
   formatRelativeAge,
   formatTimeShort,
   safeFixed,
-  secondsSince
+  secondsSince,
+  sourceCityLabel
 } from './formatters';
 
 describe('formatters null-safety & relative age', () => {
@@ -38,5 +39,16 @@ describe('formatters null-safety & relative age', () => {
     expect(formatTimeShort(null)).toBe('—');
     expect(formatTimeShort('bad-iso')).toBe('—');
     expect(formatTimeShort('2026-12-07T08:05:09Z')).toMatch(/\d{2}:\d{2}:\d{2}/);
+  });
+
+  it('sourceCityLabel formats built-in sources and gracefully falls back for custom sources', () => {
+    expect(sourceCityLabel('TFNSW')).toBe('Sydney · TfNSW');
+    expect(sourceCityLabel('TFL')).toBe('London · TfL');
+    expect(sourceCityLabel('HSL')).toBe('Helsinki · HSL');
+    expect(sourceCityLabel('MTA')).toBe('New York · MTA');
+    expect(sourceCityLabel('SIMULATOR')).toBe('Burst Simulator');
+    expect(sourceCityLabel('STIB', 'STIB Brussels')).toBe('STIB Brussels');
+    expect(sourceCityLabel('STIB')).toBe('STIB');
+    expect(sourceCityLabel(null)).toBe('Unknown');
   });
 });

@@ -161,7 +161,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             />
             <div style={{ minWidth: 0 }}>
               <div className="brand-title">TransitOps</div>
-              <div className="brand-subtitle">Sydney &amp; Global</div>
+              <div className="brand-subtitle">Multi-City Transit</div>
             </div>
             {onCloseMobile && (
               <button

@@ -99,21 +99,29 @@ function buildDefaultArgs(
 ): Record<string, string> {
   const defaults: Record<string, string> = {};
   const props = tool.inputSchema?.properties ?? {};
+  const requiredFields = new Set(tool.inputSchema?.required ?? []);
   for (const [key, schema] of Object.entries(props)) {
     let baseDefault = '';
-    if (key === 'source') baseDefault = 'TFNSW';
+    if (key === 'source') baseDefault = requiredFields.has('source') ? 'TFNSW' : '';
     else if (key === 'route_id') baseDefault = 'T1';
     else if (key === 'target_workers') baseDefault = '4';
     else if (key === 'since_minutes') baseDefault = '30';
     else if (key === 'job_ids') baseDefault = mode === 'mock' ? 'job-dlq-7741' : (liveDlqJobIds[0] ?? '');
-    else if (key === 'recommended_action') baseDefault = 'Insert 90s dwell hold at Central Station';
+    else if (key === 'recommended_action') baseDefault = 'Apply headway spacing regulation at next major interchange';
     else if (key === 'reason') baseDefault = 'Triggered via TransitOps Remote MCP Playground';
     else if (schema.type === 'integer') baseDefault = '30';
     else if (schema.type === 'number') baseDefault = '0';
     else if (schema.type === 'boolean') baseDefault = 'false';
 
     if (schema.enum && schema.enum.length > 0) {
-      defaults[key] = baseDefault && schema.enum.includes(baseDefault) ? baseDefault : schema.enum[0];
+      const isOptionalFilterEnum =
+        !requiredFields.has(key) && (key === 'source' || key === 'severity' || key === 'urgency');
+      defaults[key] =
+        baseDefault && schema.enum.includes(baseDefault)
+          ? baseDefault
+          : isOptionalFilterEnum
+            ? ''
+            : schema.enum[0];
     } else {
       defaults[key] = baseDefault;
     }
@@ -218,7 +226,7 @@ export const McpPlaygroundPanel: React.FC<McpPlaygroundPanelProps> = ({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         label,
         timestamp: new Date().toISOString(),
-        hasError: Boolean(response.error),
+        hasError: Boolean(response.error) || Boolean(response.result?.isError),
         request,
         response
       };
@@ -449,6 +457,19 @@ export const McpPlaygroundPanel: React.FC<McpPlaygroundPanelProps> = ({
 
   const parsedContentJson = useMemo(() => extractParsedContentJson(lastRpcResponse), [lastRpcResponse]);
   const rpcErrorObj = lastRpcResponse?.error as Record<string, unknown> | undefined;
+  const isToolError = Boolean(lastRpcResponse?.result?.isError);
+  const toolErrorMessage = useMemo(() => {
+    if (!isToolError) return null;
+    if (
+      parsedContentJson &&
+      typeof parsedContentJson === 'object' &&
+      !Array.isArray(parsedContentJson) &&
+      typeof (parsedContentJson as Record<string, unknown>).error === 'string'
+    ) {
+      return (parsedContentJson as Record<string, unknown>).error as string;
+    }
+    return 'MCP tool execution returned isError: true';
+  }, [isToolError, parsedContentJson]);
   const requestJsonText = useMemo(
     () => (lastRpcRequest ? JSON.stringify(lastRpcRequest, null, 2) : ''),
     [lastRpcRequest]
@@ -919,6 +940,18 @@ export const McpPlaygroundPanel: React.FC<McpPlaygroundPanelProps> = ({
                   <div style={{ fontSize: 12.5, marginTop: 2 }}>
                     {String(rpcErrorObj.message ?? 'Unknown JSON-RPC error')}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {!rpcErrorObj && isToolError && (
+              <div className="auth-error" role="alert" style={{ marginBottom: 8 }}>
+                <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+                <div>
+                  <div className="mono" style={{ fontWeight: 700, fontSize: 12 }}>
+                    MCP Tool Error (isError: true)
+                  </div>
+                  <div style={{ fontSize: 12.5, marginTop: 2 }}>{toolErrorMessage}</div>
                 </div>
               </div>
             )}

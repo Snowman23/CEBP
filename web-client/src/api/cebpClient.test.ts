@@ -275,4 +275,97 @@ describe('cebpClient contracts', () => {
       vi.stubGlobal('EventSource', originalEventSource);
     }
   });
+
+  it('simulateBurst omits source for ALL and encodes source for specific systems', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'PUBLISHED',
+            topic: 'transit.events.raw',
+            requestedCount: 200,
+            publishedToKafka: 200
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'PUBLISHED',
+            topic: 'transit.events.raw',
+            requestedCount: 100,
+            publishedToKafka: 100,
+            targetSource: 'MTA'
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+    const client = createCebpClient('live');
+    await client.simulateBurst(200, 'ALL');
+    expect(fetchSpy.mock.calls[0]?.[0]).toMatch(/\/api\/v1\/ingest\/simulate-burst\?eventCount=200$/);
+
+    await client.simulateBurst(100, 'MTA');
+    expect(fetchSpy.mock.calls[1]?.[0]).toMatch(
+      /\/api\/v1\/ingest\/simulate-burst\?eventCount=100&source=MTA$/
+    );
+  });
+
+  it('devInjectJob passes optional source query parameter when provided', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 'OK' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 'OK' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      );
+
+    const client = createCebpClient('live');
+    await client.devInjectJob('T1');
+    expect(fetchSpy.mock.calls[0]?.[0]).toMatch(/\/api\/v1\/dev\/inject-job\?routeId=T1$/);
+
+    await client.devInjectJob('victoria', 'TFL');
+    expect(fetchSpy.mock.calls[1]?.[0]).toMatch(
+      /\/api\/v1\/dev\/inject-job\?routeId=victoria&source=TFL$/
+    );
+  });
+
+  it('fetches agent status in live mode and returns null when unreachable', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            activeEngine: 'GEMINI_LLM',
+            geminiConfigured: true,
+            geminiModel: 'gemini-2.5-flash',
+            scheduleEnabled: true,
+            intervalMs: 120000,
+            investigationInProgress: false,
+            recordedRunsCount: 3,
+            lastRunAt: '2026-12-13T20:00:00Z',
+            activeMcpSseSessions: 1,
+            registeredMcpToolsCount: 7
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockRejectedValueOnce(new Error('Connection refused'));
+
+    const client = createCebpClient('live');
+    await expect(client.getAgentStatus()).resolves.toMatchObject({
+      activeEngine: 'GEMINI_LLM',
+      geminiConfigured: true,
+      registeredMcpToolsCount: 7
+    });
+    await expect(client.getAgentStatus()).resolves.toBeNull();
+  });
 });

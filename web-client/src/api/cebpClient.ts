@@ -2,6 +2,7 @@ import { clearSession, getBackendAuthToken, loadSession } from '../auth/authServ
 import { API_BASE_URLS, SERVICE_METADATA } from './config';
 import type {
   AgentInvestigationRun,
+  AgentStatusDto,
   AnomalySeverity,
   BurstResponse,
   ClusterMetricSample,
@@ -30,7 +31,7 @@ import type {
 
 const POLL_TIMEOUT_MS = 5000;
 const ACTION_TIMEOUT_MS = 15000;
-const AGENT_TIMEOUT_MS = 35000;
+const AGENT_TIMEOUT_MS = 90000;
 const MCP_SSE_HANDSHAKE_TIMEOUT_MS = 3000;
 const MCP_RPC_RESPONSE_TIMEOUT_MS = 30000;
 
@@ -672,10 +673,15 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
       }
     },
 
-    async simulateBurst(eventCount: number, sydneyOnly: boolean): Promise<BurstResponse> {
-      if (mode === 'mock') return (await loadMockEngine()).simulateBurst(eventCount, sydneyOnly);
+    async simulateBurst(
+      eventCount: number,
+      targetSource: TransitSource | 'ALL' = 'ALL'
+    ): Promise<BurstResponse> {
+      if (mode === 'mock') return (await loadMockEngine()).simulateBurst(eventCount, targetSource);
+      const sourceParam =
+        targetSource && targetSource !== 'ALL' ? `&source=${encodeURIComponent(targetSource)}` : '';
       return fetchJson<BurstResponse>(
-        `${API_BASE_URLS.core}/api/v1/ingest/simulate-burst?eventCount=${encodeURIComponent(eventCount)}&sydneyOnly=${sydneyOnly}`,
+        `${API_BASE_URLS.core}/api/v1/ingest/simulate-burst?eventCount=${encodeURIComponent(eventCount)}${sourceParam}`,
         { method: 'POST' },
         ACTION_TIMEOUT_MS,
         onUnauthorized
@@ -839,13 +845,14 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
       );
     },
 
-    async devInjectJob(routeId: string): Promise<Record<string, unknown>> {
+    async devInjectJob(routeId: string, source?: TransitSource): Promise<Record<string, unknown>> {
       if (mode === 'mock') {
-        const res = (await loadMockEngine()).injectDirectJob(routeId);
+        const res = (await loadMockEngine()).injectDirectJob(routeId, source);
         return res as unknown as Record<string, unknown>;
       }
+      const sourceParam = source ? `&source=${encodeURIComponent(source)}` : '';
       return fetchJson<Record<string, unknown>>(
-        `${API_BASE_URLS.workerPool}/api/v1/dev/inject-job?routeId=${encodeURIComponent(routeId)}`,
+        `${API_BASE_URLS.workerPool}/api/v1/dev/inject-job?routeId=${encodeURIComponent(routeId)}${sourceParam}`,
         { method: 'POST' },
         ACTION_TIMEOUT_MS,
         onUnauthorized
@@ -1012,6 +1019,21 @@ export function createCebpClient(mode: DataMode, options?: CebpClientOptions) {
         onUnauthorized,
         signal
       );
+    },
+
+    async getAgentStatus(signal?: AbortSignal): Promise<AgentStatusDto | null> {
+      if (mode === 'mock') return (await loadMockEngine()).getAgentStatus();
+      try {
+        return await fetchJson<AgentStatusDto>(
+          `${API_BASE_URLS.mcpAgent}/api/v1/agent/status`,
+          undefined,
+          POLL_TIMEOUT_MS,
+          onUnauthorized,
+          signal
+        );
+      } catch {
+        return null;
+      }
     },
 
     async callMcpJsonRpc(payload: Record<string, unknown>): Promise<McpJsonRpcResponse> {

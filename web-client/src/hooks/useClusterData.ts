@@ -3,6 +3,7 @@ import { probeService, type CebpClient } from '../api/cebpClient';
 import { SERVICE_METADATA } from '../api/config';
 import type {
   AgentInvestigationRun,
+  AgentStatusDto,
   ClusterMetricSample,
   DataMode,
   FailedJobDto,
@@ -21,7 +22,6 @@ import type {
   WorkerClusterStatusDto
 } from '../types/cebp';
 
-const DIAGNOSTIC_SOURCES: TransitSource[] = ['TFNSW', 'TFL', 'HSL'];
 const MAX_BACKOFF_MS = 30_000;
 
 export function buildInitialHealth(mode: DataMode): ServiceHealthMap {
@@ -96,6 +96,7 @@ export function useClusterData({ enabled, mode, client, pollIntervalMs }: UseClu
   const [anomalies, setAnomalies] = useState<TransitAnomalyDto[]>([]);
   const [proposals, setProposals] = useState<OperationalProposalDto[]>([]);
   const [agentRuns, setAgentRuns] = useState<AgentInvestigationRun[]>([]);
+  const [agentStatus, setAgentStatus] = useState<AgentStatusDto | null>(null);
   const [metricHistory, setMetricHistory] = useState<ClusterMetricSample[]>([]);
   const [serviceHealth, setServiceHealth] = useState<ServiceHealthMap>(() => buildInitialHealth(mode));
   const [liveServiceErrors, setLiveServiceErrors] = useState<Partial<Record<ServiceKey, string>>>({});
@@ -132,6 +133,7 @@ export function useClusterData({ enabled, mode, client, pollIntervalMs }: UseClu
         setAnomalies([]);
         setProposals([]);
         setAgentRuns([]);
+        setAgentStatus(null);
         setMetricHistory([]);
       }
     },
@@ -190,6 +192,7 @@ export function useClusterData({ enabled, mode, client, pollIntervalMs }: UseClu
           anomaliesRes,
           proposalsRes,
           runsRes,
+          agentStatusRes,
           poolHealthRes
         ] = await Promise.allSettled([
           timed(() => client.getSources(signal)),
@@ -201,6 +204,7 @@ export function useClusterData({ enabled, mode, client, pollIntervalMs }: UseClu
           client.getAnomalies(undefined, undefined, signal),
           client.getProposals(signal),
           timed(() => client.getInvestigationRuns(signal)),
+          client.getAgentStatus(signal),
           probeService('workerPool', mode, signal)
         ]);
 
@@ -241,14 +245,18 @@ export function useClusterData({ enabled, mode, client, pollIntervalMs }: UseClu
         if (anomaliesRes.status === 'fulfilled') setAnomalies(anomaliesRes.value);
         if (proposalsRes.status === 'fulfilled') setProposals(proposalsRes.value);
         if (runsRes.status === 'fulfilled') setAgentRuns(runsRes.value.value);
+        if (agentStatusRes.status === 'fulfilled') setAgentStatus(agentStatusRes.value);
 
         // Fetch Member 1 source diagnostics & pending outbox only when Core responded
         if (srcRes.status === 'fulfilled') {
+          const diagnosticSources = srcRes.value.value
+            .filter((s) => s.source !== 'SIMULATOR' && s.toggleable !== false)
+            .map((s) => s.source);
           const shouldFetchPending =
             ingestRes.status === 'fulfilled' && (ingestRes.value?.pending ?? 0) > 0;
           const [diagEntries, pendingRes] = await Promise.all([
             Promise.all(
-              DIAGNOSTIC_SOURCES.map(async (source) => {
+              diagnosticSources.map(async (source) => {
                 const diag = await client.getSourceDiagnostics(source, signal);
                 return [source, diag] as const;
               })
@@ -420,6 +428,7 @@ export function useClusterData({ enabled, mode, client, pollIntervalMs }: UseClu
     anomalies,
     proposals,
     agentRuns,
+    agentStatus,
     metricHistory,
     serviceHealth,
     liveServiceErrors,

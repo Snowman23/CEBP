@@ -20,6 +20,7 @@ import ro.upb.cebp.common.topics.KafkaTopics;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -37,6 +38,8 @@ public class AnalysisWorkerController {
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final Map<String, WorkerStatus> virtualWorkers = new ConcurrentHashMap<>();
     private final Map<String, AtomicLong> processedPerWorker = new ConcurrentHashMap<>();
+    private final Map<String, AtomicLong> failedPerWorker = new ConcurrentHashMap<>();
+    private final AtomicInteger devJobSourceCursor = new AtomicInteger(0);
 
     public AnalysisWorkerController(KafkaTemplate<String, Object> kafkaTemplate) {
         this.kafkaTemplate = kafkaTemplate;
@@ -44,6 +47,8 @@ public class AnalysisWorkerController {
         virtualWorkers.put("worker-2", WorkerStatus.ACTIVE);
         processedPerWorker.put("worker-1", new AtomicLong(0));
         processedPerWorker.put("worker-2", new AtomicLong(0));
+        failedPerWorker.put("worker-1", new AtomicLong(0));
+        failedPerWorker.put("worker-2", new AtomicLong(0));
     }
 
     @Scheduled(fixedRate = 5000)
@@ -60,7 +65,7 @@ public class AnalysisWorkerController {
                     null,
                     null,
                     processedPerWorker.computeIfAbsent(entry.getKey(), k -> new AtomicLong()).get(),
-                    0L,
+                    failedPerWorker.computeIfAbsent(entry.getKey(), k -> new AtomicLong()).get(),
                     null,
                     now
             );
@@ -83,85 +88,124 @@ public class AnalysisWorkerController {
                 .map(Map.Entry::getKey)
                 .toList();
         String assignedWorker = activeWorkerIds.isEmpty() ? "worker-1" : activeWorkerIds.get(Math.abs(job.jobId().hashCode()) % activeWorkerIds.size());
-
-        List<NormalizedTransitEvent> events = (job.events() != null && !job.events().isEmpty())
-                ? job.events()
-                : SampleTransitFixtures.generateTfNswSydneyBatch(10);
-
-        double avgDelay = events.stream()
-                .mapToInt(e -> e.delaySeconds() != null ? e.delaySeconds() : 0)
-                .average()
-                .orElse(0.0);
-        double maxDelay = events.stream()
-                .mapToInt(e -> e.delaySeconds() != null ? e.delaySeconds() : 0)
-                .max()
-                .orElse(0);
-        long onTimeCount = events.stream()
-                .filter(e -> (e.delaySeconds() != null ? e.delaySeconds() : 0) <= 180)
-                .count();
-        double onTimePct = (onTimeCount * 100.0) / events.size();
-        double avgSpeed = events.stream()
-                .mapToDouble(e -> e.speedMps() != null ? e.speedMps() : 0.0)
-                .average()
-                .orElse(0.0);
-
-        List<AnalyticalResultMessage.DetectedAnomaly> anomalies = new ArrayList<>();
-        if (maxDelay > 300) {
-            NormalizedTransitEvent worst = events.getFirst();
-            anomalies.add(new AnalyticalResultMessage.DetectedAnomaly(
-                    "anom-" + UUID.randomUUID().toString().substring(0, 8),
-                    "SEVERE_DELAY",
-                    maxDelay > 480 ? AnomalySeverity.HIGH : AnomalySeverity.MEDIUM,
-                    worst.vehicleId(),
-                    worst.stopName(),
-                    "Route " + job.routeId() + " experienced " + (int) maxDelay + "s delay near " + worst.stopName(),
-                    maxDelay,
-                    Instant.now()
-            ));
-        }
-
-        long durationMs = Math.max(12L, (System.nanoTime() - startNs) / 1_000_000L);
-        processedPerWorker.computeIfAbsent(assignedWorker, k -> new AtomicLong()).incrementAndGet();
-
-        AnalyticalResultMessage result = new AnalyticalResultMessage(
-                "res-" + UUID.randomUUID().toString().substring(0, 8),
-                job.jobId(),
+        virtualWorkers.put(assignedWorker, WorkerStatus.BUSY);
+        emitTelemetry(new WorkerTelemetryMessage(
                 assignedWorker,
-                job.jobType(),
-                job.source(),
-                events.getFirst().transportMode(),
-                job.routeId(),
-                job.routeName(),
-                events.size(),
-                Math.round(avgDelay * 10.0) / 10.0,
-                Math.round(maxDelay * 0.9 * 10.0) / 10.0,
-                maxDelay,
-                Math.round(onTimePct * 10.0) / 10.0,
-                maxDelay > 350 ? 1 : 0,
-                avgSpeed < 2.0 ? 1 : 0,
-                Math.round(avgSpeed * 10.0) / 10.0,
-                durationMs,
-                Instant.now(),
-                anomalies
-        );
+                TelemetryEventType.JOB_STARTED,
+                WorkerStatus.BUSY,
+                job.jobId(),
+                null,
+                processedPerWorker.computeIfAbsent(assignedWorker, k -> new AtomicLong()).get(),
+                failedPerWorker.computeIfAbsent(assignedWorker, k -> new AtomicLong()).get(),
+                null,
+                Instant.now()
+        ));
 
         try {
-            kafkaTemplate.send(KafkaTopics.ANALYTICS_RESULTS, result.source() + ":" + result.routeId(), result);
-            kafkaTemplate.send(KafkaTopics.WORKER_TELEMETRY, assignedWorker, new WorkerTelemetryMessage(
+            List<NormalizedTransitEvent> events = (job.events() != null && !job.events().isEmpty())
+                    ? job.events()
+                    : SampleTransitFixtures.generateForSource(job.source(), 10);
+
+            double avgDelay = events.stream()
+                    .mapToInt(e -> e.delaySeconds() != null ? e.delaySeconds() : 0)
+                    .average()
+                    .orElse(0.0);
+            double maxDelay = events.stream()
+                    .mapToInt(e -> e.delaySeconds() != null ? e.delaySeconds() : 0)
+                    .max()
+                    .orElse(0);
+            long onTimeCount = events.stream()
+                    .filter(e -> (e.delaySeconds() != null ? e.delaySeconds() : 0) <= 180)
+                    .count();
+            double onTimePct = (onTimeCount * 100.0) / events.size();
+            double avgSpeed = events.stream()
+                    .mapToDouble(e -> e.speedMps() != null ? e.speedMps() : 0.0)
+                    .average()
+                    .orElse(0.0);
+
+            List<AnalyticalResultMessage.DetectedAnomaly> anomalies = new ArrayList<>();
+            if (maxDelay > 300) {
+                NormalizedTransitEvent worst = events.getFirst();
+                anomalies.add(new AnalyticalResultMessage.DetectedAnomaly(
+                        "anom-" + UUID.randomUUID().toString().substring(0, 8),
+                        "SEVERE_DELAY",
+                        maxDelay > 480 ? AnomalySeverity.HIGH : AnomalySeverity.MEDIUM,
+                        worst.vehicleId(),
+                        worst.stopName(),
+                        "Route " + job.routeId() + " experienced " + (int) maxDelay + "s delay near " + worst.stopName(),
+                        maxDelay,
+                        Instant.now()
+                ));
+            }
+
+            long durationMs = Math.max(12L, (System.nanoTime() - startNs) / 1_000_000L);
+            long processed = processedPerWorker.computeIfAbsent(assignedWorker, k -> new AtomicLong()).incrementAndGet();
+            long failed = failedPerWorker.computeIfAbsent(assignedWorker, k -> new AtomicLong()).get();
+            virtualWorkers.computeIfPresent(assignedWorker, (k, st) -> st == WorkerStatus.DEAD ? WorkerStatus.DEAD : WorkerStatus.ACTIVE);
+
+            AnalyticalResultMessage result = new AnalyticalResultMessage(
+                    "res-" + UUID.randomUUID().toString().substring(0, 8),
+                    job.jobId(),
                     assignedWorker,
-                    TelemetryEventType.JOB_COMPLETED,
+                    job.jobType(),
+                    job.source(),
+                    events.getFirst().transportMode(),
+                    job.routeId(),
+                    job.routeName(),
+                    events.size(),
+                    Math.round(avgDelay * 10.0) / 10.0,
+                    Math.round(maxDelay * 0.9 * 10.0) / 10.0,
+                    maxDelay,
+                    Math.round(onTimePct * 10.0) / 10.0,
+                    maxDelay > 350 ? 1 : 0,
+                    avgSpeed < 2.0 ? 1 : 0,
+                    Math.round(avgSpeed * 10.0) / 10.0,
+                    durationMs,
+                    Instant.now(),
+                    anomalies
+            );
+
+            try {
+                kafkaTemplate.send(KafkaTopics.ANALYTICS_RESULTS, result.source() + ":" + result.routeId(), result);
+                kafkaTemplate.send(KafkaTopics.WORKER_TELEMETRY, assignedWorker, new WorkerTelemetryMessage(
+                        assignedWorker,
+                        TelemetryEventType.JOB_COMPLETED,
+                        WorkerStatus.ACTIVE,
+                        job.jobId(),
+                        durationMs,
+                        processed,
+                        failed,
+                        null,
+                        Instant.now()
+                ));
+            } catch (Exception e) {
+                log.warn("Kafka broker not reachable; result computed locally: {}", e.getMessage());
+            }
+            return result;
+        } catch (Exception ex) {
+            long failed = failedPerWorker.computeIfAbsent(assignedWorker, k -> new AtomicLong()).incrementAndGet();
+            virtualWorkers.computeIfPresent(assignedWorker, (k, st) -> st == WorkerStatus.DEAD ? WorkerStatus.DEAD : WorkerStatus.ACTIVE);
+            emitTelemetry(new WorkerTelemetryMessage(
+                    assignedWorker,
+                    TelemetryEventType.JOB_FAILED,
                     WorkerStatus.ACTIVE,
                     job.jobId(),
-                    durationMs,
-                    processedPerWorker.get(assignedWorker).get(),
-                    0L,
                     null,
+                    processedPerWorker.computeIfAbsent(assignedWorker, k -> new AtomicLong()).get(),
+                    failed,
+                    ex.getMessage(),
                     Instant.now()
             ));
-        } catch (Exception e) {
-            log.warn("Kafka broker not reachable; result computed locally: {}", e.getMessage());
+            throw ex;
         }
-        return result;
+    }
+
+    private void emitTelemetry(WorkerTelemetryMessage msg) {
+        try {
+            kafkaTemplate.send(KafkaTopics.WORKER_TELEMETRY, msg.workerId(), msg);
+        } catch (Exception e) {
+            log.warn("Kafka telemetry emit skipped: {}", e.getMessage());
+        }
     }
 
     @GetMapping("/worker-pool")
@@ -174,14 +218,18 @@ public class AnalysisWorkerController {
     @Operation(summary = "Scale the virtual worker pool up or down in <100ms")
     public Map<String, Object> scalePool(@RequestBody ScaleWorkerPoolRequest request) {
         int target = Math.max(1, Math.min(12, request.targetWorkerCount()));
-        virtualWorkers.clear();
+        Set<String> desired = new LinkedHashSet<>();
         for (int i = 1; i <= target; i++) {
             String id = "worker-" + i;
-            virtualWorkers.put(id, WorkerStatus.ACTIVE);
+            desired.add(id);
+            virtualWorkers.compute(id, (k, st) -> st == WorkerStatus.BUSY ? WorkerStatus.BUSY : WorkerStatus.ACTIVE);
             processedPerWorker.putIfAbsent(id, new AtomicLong(0));
+            failedPerWorker.putIfAbsent(id, new AtomicLong(0));
         }
+        virtualWorkers.keySet().removeIf(id -> !desired.contains(id));
         emitHeartbeats();
-        return Map.of("activeWorkers", virtualWorkers.keySet(), "reason", request.reason());
+        return Map.of("activeWorkers", new ArrayList<>(desired),
+                "reason", request.reason() == null ? "Scale request" : request.reason());
     }
 
     @PostMapping("/worker-pool/{workerId}/kill")
@@ -192,9 +240,18 @@ public class AnalysisWorkerController {
     }
 
     @PostMapping("/dev/inject-job")
-    @Operation(summary = "[Member 3 Standalone Dev Tool] Execute a sample TfNSW analytical job directly without needing Worker Manager")
-    public AnalyticalResultMessage devInjectJob(@RequestParam(defaultValue = "T1") String routeId) {
-        AnalyticalJobMessage sample = SampleTransitFixtures.sampleAnalyticalJob(TransitSource.TFNSW, routeId);
+    @Operation(summary = "[Member 3 Standalone Dev Tool] Execute a sample analytical job directly without needing Worker Manager")
+    public AnalyticalResultMessage devInjectJob(
+            @RequestParam(required = false) TransitSource source,
+            @RequestParam(required = false) String routeId) {
+        List<TransitSource> operational = TransitSource.operationalSources();
+        TransitSource effectiveSource = (source != null && source.isOperationalFeed())
+                ? source
+                : operational.get(Math.floorMod(devJobSourceCursor.getAndIncrement(), operational.size()));
+        String effectiveRoute = (routeId == null || routeId.isBlank())
+                ? SampleTransitFixtures.defaultRouteFor(effectiveSource)
+                : routeId.trim();
+        AnalyticalJobMessage sample = SampleTransitFixtures.sampleAnalyticalJob(effectiveSource, effectiveRoute);
         return processJob(sample);
     }
 }

@@ -1,0 +1,10 @@
+[
+  {"route":"A","mode":"METRO","agency":"MTA-NYCT","stop":"A31S","name":"14 St - 8 Av","latitude":40.7409,"longitude":-74.0017,"towards":"Far Rockaway"},
+  {"route":"C","mode":"METRO","agency":"MTA-NYCT","stop":"A27S","name":"Times Sq - 42 St","latitude":40.7573,"longitude":-73.9897,"towards":"Euclid Av"},
+  {"route":"E","mode":"METRO","agency":"MTA-NYCT","stop":"E01S","name":"World Trade Center","latitude":40.7126,"longitude":-74.0099,"towards":"Jamaica Center"},
+  {"route":"1","mode":"METRO","agency":"MTA-NYCT","stop":"137S","name":"South Ferry","latitude":40.7021,"longitude":-74.0137,"towards":"Van Cortlandt Park"},
+  {"route":"F","mode":"METRO","agency":"MTA-NYCT","stop":"D17S","name":"34 St - Herald Sq","latitude":40.7497,"longitude":-73.9878,"towards":"Coney Island"},
+  {"route":"Q","mode":"METRO","agency":"MTA-NYCT","stop":"R30S","name":"Atlantic Av - Barclays Ctr","latitude":40.6844,"longitude":-73.9788,"towards":"96 St"},
+  {"route":"M15","mode":"BUS","agency":"MTA-NYCT","stop":"401631","name":"1 Av / E 14 St","latitude":40.7315,"longitude":-73.9822,"towards":"South Ferry"},
+  {"route":"SI-FERRY","mode":"FERRY","agency":"MTA-NYCT","stop":"SIF-WH","name":"Whitehall Terminal","latitude":40.7013,"longitude":-74.0132,"towards":"St. George"}
+]

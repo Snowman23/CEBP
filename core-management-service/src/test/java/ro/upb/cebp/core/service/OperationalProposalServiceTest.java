@@ -37,10 +37,22 @@ class OperationalProposalServiceTest {
         var stored = service.listProposals().getFirst();
         assertThat(stored).usingRecursiveComparison().ignoringFields("createdAt").isEqualTo(created);
         assertThat(stored.createdAt()).isNotNull();
-        assertThat(stored.targetSource()).isEqualTo(TransitSource.TFNSW);
+        assertThat(stored.targetSource()).isNull();
         assertThat(stored.createdByAgent()).isEqualTo("AutonomousTransitOpsAgent");
         assertThat(stored.status()).isEqualTo(ProposalStatus.PENDING);
         assertThat(stored.resolvedAt()).isNull();
+    }
+
+    @Test
+    void preservesExplicitTargetSource() {
+        var explicit = new CreateProposalRequest(ProposalType.SCALE_WORKERS, TransitSource.MTA, "A", 4,
+                List.of(), "Scale MTA", "Delay spike", "Scale to 4", "test-agent");
+        var created = service.createProposal(explicit);
+        reload();
+        var stored = service.listProposals().getFirst();
+        assertThat(stored.targetSource()).isEqualTo(TransitSource.MTA);
+        assertThat(stored.createdByAgent()).isEqualTo("test-agent");
+        assertThat(created.targetSource()).isEqualTo(TransitSource.MTA);
     }
 
     @Test

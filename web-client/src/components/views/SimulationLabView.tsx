@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -22,8 +22,10 @@ import type {
   ServiceHealthMap,
   SourceStatusDto,
   TransitOverviewDto,
+  TransitSource,
   WorkerClusterStatusDto
 } from '../../types/cebp';
+import { sourceCityLabel } from '../../utils/formatters';
 import { ConfirmActionButton } from '../common/ConfirmActionButton';
 import { PipelineStatusStrip } from './PipelineStatusStrip';
 
@@ -37,11 +39,11 @@ interface SimulationLabViewProps {
   routesCount?: number;
   pendingProposalsCount?: number;
   onSelectView?: (view: NavView) => void;
-  onSimulateBurst: (eventCount: number, sydneyOnly: boolean) => Promise<boolean | void>;
+  onSimulateBurst: (eventCount: number, targetSource: TransitSource | 'ALL') => Promise<boolean | void>;
   onKillWorker: (workerId: string) => Promise<boolean | void>;
   onScalePoolDirect: (target: number, reason: string) => Promise<boolean | void>;
   onDevInjectRawEvents: (count: number) => Promise<boolean | void>;
-  onDevInjectJob: (routeId: string) => Promise<boolean | void>;
+  onDevInjectJob: (routeId: string, source?: TransitSource) => Promise<boolean | void>;
   onRunInvestigation: () => Promise<boolean | void>;
   onFetchClusterStatus: () => Promise<WorkerClusterStatusDto>;
   onSyncCluster?: (snapshot: WorkerClusterStatusDto) => void;
@@ -49,6 +51,13 @@ interface SimulationLabViewProps {
 }
 
 const PRESET_BURST_SIZES = [50, 200, 500, 1000];
+const BUILT_IN_SOURCES: TransitSource[] = ['TFNSW', 'TFL', 'HSL', 'MTA'];
+const SUGGESTED_ROUTES: Record<string, string> = {
+  TFNSW: 'T1',
+  TFL: 'victoria',
+  HSL: '550',
+  MTA: 'A'
+};
 
 export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   mode,
@@ -71,10 +80,11 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   busyAction
 }) => {
   const [eventCount, setEventCount] = useState<number>(200);
-  const [sydneyOnly, setSydneyOnly] = useState<boolean>(true);
+  const [targetSource, setTargetSource] = useState<TransitSource | 'ALL'>('ALL');
   const [showSampleJson, setShowSampleJson] = useState<boolean>(false);
   const [directTarget, setDirectTarget] = useState<number>(4);
   const [devRawCount, setDevRawCount] = useState<number>(40);
+  const [devJobSource, setDevJobSource] = useState<TransitSource>('TFNSW');
   const [devRouteId, setDevRouteId] = useState<string>('T1');
   const [scenarioRunning, setScenarioRunning] = useState<string | null>(null);
   const [scenarioProgress, setScenarioProgress] = useState<string | null>(null);
@@ -105,6 +115,35 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
     activeWorkers.find((w) => w.workerId === selectedWorkerId)?.workerId ??
     activeWorkers[0]?.workerId ??
     '';
+
+  const availableSources = useMemo(() => {
+    const displayNameBySource = new Map<string, string>();
+    for (const s of sources ?? []) {
+      if (s.source && s.source !== 'SIMULATOR') {
+        displayNameBySource.set(s.source, s.displayName);
+      }
+    }
+    const ids: string[] = [...BUILT_IN_SOURCES];
+    const seen = new Set<string>(ids);
+    for (const s of sources ?? []) {
+      if (s.source && s.source !== 'SIMULATOR' && !seen.has(s.source)) {
+        seen.add(s.source);
+        ids.push(s.source);
+      }
+    }
+    return ids.map((id) => ({
+      id: id as TransitSource,
+      label: sourceCityLabel(id, displayNameBySource.get(id))
+    }));
+  }, [sources]);
+
+  function handleDevJobSourceChange(nextSource: TransitSource) {
+    setDevJobSource(nextSource);
+    const suggested = SUGGESTED_ROUTES[nextSource];
+    if (suggested) {
+      setDevRouteId(suggested);
+    }
+  }
 
   const isBusy = busyAction !== null || scenarioRunning !== null;
 
@@ -143,9 +182,9 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
   async function runRushHourScenario() {
     setScenarioError(null);
     setScenarioRunning('Rush Hour Spike');
-    setScenarioProgress('Step 1/1: Publishing 500 TfNSW Sydney events...');
+    setScenarioProgress('Step 1/1: Publishing 500 balanced multi-system events...');
     try {
-      const ok = await onSimulateBurst(500, true);
+      const ok = await onSimulateBurst(500, 'ALL');
       if (ok === false) {
         if (mountedRef.current) {
           setScenarioError('Aborted at Step 1/1 — check notification for details');
@@ -165,8 +204,8 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
     setScenarioError(null);
     setScenarioRunning('Worker Crash Recovery');
     try {
-      setScenarioProgress('Step 1/3: Publishing 200 Sydney events...');
-      const burstOk = await onSimulateBurst(200, true);
+      setScenarioProgress('Step 1/3: Publishing 200 balanced multi-system events...');
+      const burstOk = await onSimulateBurst(200, 'ALL');
       if (burstOk === false) {
         if (mountedRef.current) {
           setScenarioError('Aborted at Step 1/3 — check notification for details');
@@ -331,7 +370,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
             <div>
               <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>1. Rush Hour Spike (500 Events)</div>
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Publishes 500 TfNSW Sydney events to <code className="mono">transit.events.raw</code> to build queue lag and trigger autoscaling.
+                Publishes 500 balanced multi-system events to <code className="mono">transit.events.raw</code> to build queue lag and trigger autoscaling.
               </div>
             </div>
             <button
@@ -359,7 +398,7 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
             <div>
               <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>2. Worker Crash Recovery</div>
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Sends 200 Sydney events, waits 1s, then kills an active worker on <code className="mono">:8091</code> to trigger 15s watchdog &amp; retries.
+                Sends 200 balanced multi-system events, waits 1s, then kills an active worker on <code className="mono">:8091</code> to trigger 15s watchdog &amp; retries.
               </div>
             </div>
             <ConfirmActionButton
@@ -484,28 +523,25 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <div className="segmented-control">
-              <button
-                type="button"
-                className={`segmented-btn ${sydneyOnly ? 'active-live' : ''}`}
-                onClick={() => setSydneyOnly(true)}
-              >
-                Sydney Only
-              </button>
-              <button
-                type="button"
-                className={`segmented-btn ${!sydneyOnly ? 'active-mock' : ''}`}
-                onClick={() => setSydneyOnly(false)}
-              >
-                Multi-City
-              </button>
-            </div>
+            <select
+              className="select"
+              aria-label="Target burst source"
+              value={targetSource}
+              onChange={(e) => setTargetSource(e.target.value as TransitSource | 'ALL')}
+            >
+              <option value="ALL">All Systems</option>
+              {availableSources.map((src) => (
+                <option key={src.id} value={src.id}>
+                  {src.label}
+                </option>
+              ))}
+            </select>
 
             <button
               type="button"
               className="btn btn-primary"
               disabled={isBusy}
-              onClick={() => void onSimulateBurst(eventCount, sydneyOnly)}
+              onClick={() => void onSimulateBurst(eventCount, targetSource)}
             >
               <Send size={14} /> Send Burst
             </button>
@@ -660,19 +696,34 @@ export const SimulationLabView: React.FC<SimulationLabViewProps> = ({
             </button>
 
             <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>:8091 Direct Job:</span>
-            <input
-              type="text"
-              className="input mono"
-              style={{ width: '100%' }}
-              aria-label="Direct test job route ID"
-              value={devRouteId}
-              onChange={(e) => setDevRouteId(e.target.value)}
-            />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <select
+                className="select mono"
+                aria-label="Direct test job source"
+                value={devJobSource}
+                onChange={(e) => handleDevJobSourceChange(e.target.value as TransitSource)}
+                style={{ width: 92 }}
+              >
+                {availableSources.map((src) => (
+                  <option key={src.id} value={src.id}>
+                    {src.id}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                className="input mono"
+                style={{ width: 84 }}
+                aria-label="Direct test job route ID"
+                value={devRouteId}
+                onChange={(e) => setDevRouteId(e.target.value)}
+              />
+            </div>
             <button
               type="button"
               className="btn btn-moss btn-sm"
               disabled={isBusy || devRouteId.trim() === ''}
-              onClick={() => void onDevInjectJob(devRouteId.trim())}
+              onClick={() => void onDevInjectJob(devRouteId.trim(), devJobSource)}
             >
               Run Test Job
             </button>

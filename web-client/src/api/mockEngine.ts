@@ -1,6 +1,7 @@
 import { MOCK_MCP_TOOLS } from './mcpToolDefaults';
 import type {
   AgentInvestigationRun,
+  AgentStatusDto,
   AnomalySeverity,
   BurstResponse,
   ClusterMetricSample,
@@ -71,40 +72,56 @@ class MockSimulationEngine {
     this.sources = [
       {
         source: 'TFNSW',
-        displayName: 'Transport for NSW Open Data (Sydney - Initial Scope)',
+        displayName: 'Transport for NSW Open Data (Sydney)',
         enabled: true,
-        mode: 'REPLAY_READY / API_BASICS_V1',
-        ingestedEventsCount: 1840,
+        mode: 'LIVE_REST_JSON',
+        ingestedEventsCount: 1420,
         lastEventAt: secondsAgoIso(3),
-        endpointSummary: 'https://api.transport.nsw.gov.au/v1/tp/departure_mon'
+        endpointSummary: 'https://api.transport.nsw.gov.au/v1/tp/departure_mon',
+        protocol: 'REST_JSON',
+        toggleable: true,
+        supportsManualPoll: true,
+        supportsRateLimit: false
       },
       {
         source: 'TFL',
         displayName: 'Transport for London Unified API (StopPoint Arrivals)',
         enabled: true,
         mode: 'LIVE_KEYLESS_JSON',
-        ingestedEventsCount: 920,
-        lastEventAt: secondsAgoIso(7),
-        endpointSummary: 'https://api.tfl.gov.uk/StopPoint/{id}/Arrivals'
+        ingestedEventsCount: 1280,
+        lastEventAt: secondsAgoIso(4),
+        endpointSummary: 'https://api.tfl.gov.uk/StopPoint/{id}/Arrivals',
+        protocol: 'REST_JSON',
+        toggleable: true,
+        supportsManualPoll: true,
+        supportsRateLimit: false
       },
       {
         source: 'HSL',
         displayName: 'Helsinki Regional Transport (HFP v2 MQTT Stream)',
         enabled: true,
         mode: 'LIVE_KEYLESS_MQTT',
-        ingestedEventsCount: 2415,
-        lastEventAt: secondsAgoIso(1),
+        ingestedEventsCount: 1960,
+        lastEventAt: secondsAgoIso(2),
         endpointSummary: 'mqtt://mqtt.hsl.fi:1883 (/hfp/v2/journey/ongoing/vp/#)',
-        rateLimitPerSecond: this.hslRateLimit
+        rateLimitPerSecond: this.hslRateLimit,
+        protocol: 'MQTT',
+        toggleable: true,
+        supportsManualPoll: false,
+        supportsRateLimit: true
       },
       {
         source: 'MTA',
         displayName: 'NYC MTA Real-Time GTFS-RT Feeds',
-        enabled: false,
-        mode: 'OPTIONAL_STRETCH',
-        ingestedEventsCount: 165,
-        lastEventAt: minutesAgoIso(18),
-        endpointSummary: 'https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-ace'
+        enabled: true,
+        mode: 'LIVE_GTFS_RT',
+        ingestedEventsCount: 1310,
+        lastEventAt: secondsAgoIso(4),
+        endpointSummary: 'https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-ace',
+        protocol: 'GTFS_RT',
+        toggleable: true,
+        supportsManualPoll: true,
+        supportsRateLimit: false
       }
     ];
 
@@ -196,26 +213,10 @@ class MockSimulationEngine {
       },
       {
         source: 'TFNSW',
-        transportMode: 'TRAIN',
-        routeId: 'T4',
-        routeName: 'T4 Eastern Suburbs & Illawarra Line',
-        analyzedEventsCount: 325,
-        averageDelaySeconds: 92.6,
-        p95DelaySeconds: 185.0,
-        maxDelaySeconds: 240.0,
-        onTimePercentage: 89.4,
-        bunchedVehiclesCount: 0,
-        speedAnomaliesCount: 0,
-        averageSpeedMps: 16.4,
-        healthStatus: 'HEALTHY',
-        lastUpdatedAt: secondsAgoIso(8)
-      },
-      {
-        source: 'TFNSW',
         transportMode: 'FERRY',
         routeId: 'F1',
         routeName: 'F1 Manly to Circular Quay',
-        analyzedEventsCount: 165,
+        analyzedEventsCount: 285,
         averageDelaySeconds: 64.2,
         p95DelaySeconds: 140.0,
         maxDelaySeconds: 175.0,
@@ -224,30 +225,14 @@ class MockSimulationEngine {
         speedAnomaliesCount: 0,
         averageSpeedMps: 11.2,
         healthStatus: 'HEALTHY',
-        lastUpdatedAt: secondsAgoIso(11)
-      },
-      {
-        source: 'TFNSW',
-        transportMode: 'BUS',
-        routeId: '380',
-        routeName: '380 Circular Quay to Watsons Bay',
-        analyzedEventsCount: 220,
-        averageDelaySeconds: 176.5,
-        p95DelaySeconds: 315.0,
-        maxDelaySeconds: 390.0,
-        onTimePercentage: 74.8,
-        bunchedVehiclesCount: 2,
-        speedAnomaliesCount: 0,
-        averageSpeedMps: 7.4,
-        healthStatus: 'MODERATE_DELAY',
-        lastUpdatedAt: secondsAgoIso(9)
+        lastUpdatedAt: secondsAgoIso(5)
       },
       {
         source: 'TFL',
         transportMode: 'METRO',
         routeId: 'Central',
         routeName: 'London Underground Central Line',
-        analyzedEventsCount: 390,
+        analyzedEventsCount: 420,
         averageDelaySeconds: 138.0,
         p95DelaySeconds: 295.0,
         maxDelaySeconds: 360.0,
@@ -263,7 +248,7 @@ class MockSimulationEngine {
         transportMode: 'BUS',
         routeId: '148',
         routeName: 'TfL Bus 148 Camberwell Green to White City',
-        analyzedEventsCount: 260,
+        analyzedEventsCount: 360,
         averageDelaySeconds: 245.5,
         p95DelaySeconds: 470.0,
         maxDelaySeconds: 540.0,
@@ -272,14 +257,30 @@ class MockSimulationEngine {
         speedAnomaliesCount: 1,
         averageSpeedMps: 5.2,
         healthStatus: 'MODERATE_DELAY',
-        lastUpdatedAt: secondsAgoIso(12)
+        lastUpdatedAt: secondsAgoIso(6)
+      },
+      {
+        source: 'TFL',
+        transportMode: 'METRO',
+        routeId: 'victoria',
+        routeName: 'London Underground Victoria Line',
+        analyzedEventsCount: 495,
+        averageDelaySeconds: 86.0,
+        p95DelaySeconds: 185.0,
+        maxDelaySeconds: 240.0,
+        onTimePercentage: 90.4,
+        bunchedVehiclesCount: 0,
+        speedAnomaliesCount: 0,
+        averageSpeedMps: 13.8,
+        healthStatus: 'HEALTHY',
+        lastUpdatedAt: secondsAgoIso(4)
       },
       {
         source: 'HSL',
         transportMode: 'TRAM',
         routeId: 'TRAM-4',
         routeName: 'HSL Tram 4 Katajanokka - Munkkiniemi',
-        analyzedEventsCount: 720,
+        analyzedEventsCount: 620,
         averageDelaySeconds: 48.3,
         p95DelaySeconds: 112.0,
         maxDelaySeconds: 158.0,
@@ -295,23 +296,39 @@ class MockSimulationEngine {
         transportMode: 'BUS',
         routeId: '550',
         routeName: 'HSL Trunk Line 550 Itäkeskus - Westend',
-        analyzedEventsCount: 890,
-        averageDelaySeconds: 78.4,
-        p95DelaySeconds: 175.0,
-        maxDelaySeconds: 245.0,
-        onTimePercentage: 91.2,
-        bunchedVehiclesCount: 1,
+        analyzedEventsCount: 690,
+        averageDelaySeconds: 168.4,
+        p95DelaySeconds: 325.0,
+        maxDelaySeconds: 410.0,
+        onTimePercentage: 78.2,
+        bunchedVehiclesCount: 2,
         speedAnomaliesCount: 0,
-        averageSpeedMps: 10.6,
-        healthStatus: 'HEALTHY',
+        averageSpeedMps: 10.1,
+        healthStatus: 'MODERATE_DELAY',
         lastUpdatedAt: secondsAgoIso(3)
+      },
+      {
+        source: 'HSL',
+        transportMode: 'METRO',
+        routeId: 'M1',
+        routeName: 'HSL Metro M1 Vuosaari - Matinkylä',
+        analyzedEventsCount: 510,
+        averageDelaySeconds: 52.0,
+        p95DelaySeconds: 120.0,
+        maxDelaySeconds: 165.0,
+        onTimePercentage: 94.8,
+        bunchedVehiclesCount: 0,
+        speedAnomaliesCount: 0,
+        averageSpeedMps: 15.2,
+        healthStatus: 'HEALTHY',
+        lastUpdatedAt: secondsAgoIso(4)
       },
       {
         source: 'MTA',
         transportMode: 'METRO',
         routeId: 'A',
         routeName: 'NYC Subway A Eighth Avenue Express',
-        analyzedEventsCount: 165,
+        analyzedEventsCount: 445,
         averageDelaySeconds: 192.0,
         p95DelaySeconds: 380.0,
         maxDelaySeconds: 455.0,
@@ -320,7 +337,39 @@ class MockSimulationEngine {
         speedAnomaliesCount: 0,
         averageSpeedMps: 13.4,
         healthStatus: 'MODERATE_DELAY',
-        lastUpdatedAt: minutesAgoIso(18)
+        lastUpdatedAt: secondsAgoIso(5)
+      },
+      {
+        source: 'MTA',
+        transportMode: 'METRO',
+        routeId: '7',
+        routeName: 'NYC Subway 7 Flushing Express',
+        analyzedEventsCount: 410,
+        averageDelaySeconds: 112.5,
+        p95DelaySeconds: 235.0,
+        maxDelaySeconds: 295.0,
+        onTimePercentage: 85.4,
+        bunchedVehiclesCount: 1,
+        speedAnomaliesCount: 0,
+        averageSpeedMps: 12.9,
+        healthStatus: 'HEALTHY',
+        lastUpdatedAt: secondsAgoIso(6)
+      },
+      {
+        source: 'MTA',
+        transportMode: 'BUS',
+        routeId: 'M15-SBS',
+        routeName: 'NYC Bus M15 Select Bus Service',
+        analyzedEventsCount: 380,
+        averageDelaySeconds: 256.0,
+        p95DelaySeconds: 490.0,
+        maxDelaySeconds: 580.0,
+        onTimePercentage: 64.2,
+        bunchedVehiclesCount: 2,
+        speedAnomaliesCount: 1,
+        averageSpeedMps: 5.8,
+        healthStatus: 'MODERATE_DELAY',
+        lastUpdatedAt: secondsAgoIso(7)
       }
     ];
 
@@ -339,19 +388,6 @@ class MockSimulationEngine {
         detectedAt: minutesAgoIso(2)
       },
       {
-        anomalyId: 'anom-333-412',
-        source: 'TFNSW',
-        routeId: '333',
-        routeName: '333 Circular Quay to North Bondi',
-        anomalyType: 'VEHICLE_BUNCHING',
-        severity: 'HIGH',
-        vehicleId: 'NSW-BUS-333-19',
-        stopName: 'Bondi Junction Interchange',
-        description: '3 bus pairs bunched within 65s headway along Oxford St corridor.',
-        metricValue: 65.0,
-        detectedAt: minutesAgoIso(4)
-      },
-      {
         anomalyId: 'anom-tfl-148',
         source: 'TFL',
         routeId: '148',
@@ -362,20 +398,20 @@ class MockSimulationEngine {
         stopName: 'Victoria Station / Grosvenor Gardens',
         description: 'Vehicle speed dropped below 0.4 m/s outside stop geofence for 190s.',
         metricValue: 0.3,
-        detectedAt: minutesAgoIso(7)
+        detectedAt: minutesAgoIso(4)
       },
       {
-        anomalyId: 'anom-tfnsw-380',
-        source: 'TFNSW',
-        routeId: '380',
-        routeName: '380 Circular Quay to Watsons Bay',
+        anomalyId: 'anom-hsl-550',
+        source: 'HSL',
+        routeId: '550',
+        routeName: 'HSL Trunk Line 550 Itäkeskus - Westend',
         anomalyType: 'VEHICLE_BUNCHING',
-        severity: 'MEDIUM',
-        vehicleId: 'NSW-BUS-380-04',
-        stopName: 'Bondi Beach Campbell Pde',
-        description: 'Two consecutive outbound services separated by 145m near Bondi Pavilion.',
-        metricValue: 145.0,
-        detectedAt: minutesAgoIso(11)
+        severity: 'HIGH',
+        vehicleId: 'HSL-550-214',
+        stopName: 'Leppävaara Station',
+        description: 'Trunk bus pair bunched within 58s headway along Kehä I westbound corridor.',
+        metricValue: 58.0,
+        detectedAt: minutesAgoIso(5)
       },
       {
         anomalyId: 'anom-mta-a',
@@ -383,12 +419,38 @@ class MockSimulationEngine {
         routeId: 'A',
         routeName: 'NYC Subway A Eighth Avenue Express',
         anomalyType: 'SEVERE_DELAY',
-        severity: 'MEDIUM',
+        severity: 'HIGH',
         vehicleId: 'MTA-A-4102',
         stopName: '14 St - 8 Av',
         description: 'Signal hold caused 455s cumulative delay on southbound express run.',
         metricValue: 455.0,
-        detectedAt: minutesAgoIso(19)
+        detectedAt: minutesAgoIso(6)
+      },
+      {
+        anomalyId: 'anom-333-412',
+        source: 'TFNSW',
+        routeId: '333',
+        routeName: '333 Circular Quay to North Bondi',
+        anomalyType: 'VEHICLE_BUNCHING',
+        severity: 'MEDIUM',
+        vehicleId: 'NSW-BUS-333-19',
+        stopName: 'Bondi Junction Interchange',
+        description: '3 bus pairs bunched within 65s headway along Oxford St corridor.',
+        metricValue: 65.0,
+        detectedAt: minutesAgoIso(8)
+      },
+      {
+        anomalyId: 'anom-mta-m15',
+        source: 'MTA',
+        routeId: 'M15-SBS',
+        routeName: 'NYC Bus M15 Select Bus Service',
+        anomalyType: 'VEHICLE_BUNCHING',
+        severity: 'MEDIUM',
+        vehicleId: 'MTA-M15-6118',
+        stopName: '2 Av / E 42 St',
+        description: 'Two southbound buses bunched within 72s headway approaching Midtown.',
+        metricValue: 72.0,
+        detectedAt: minutesAgoIso(10)
       }
     ];
 
@@ -413,12 +475,12 @@ class MockSimulationEngine {
         proposalId: 'prop-scale-00',
         proposalType: 'SCALE_WORKERS',
         status: 'EXECUTED',
-        targetSource: 'HSL',
+        targetSource: null,
         targetRouteId: null,
         requestedWorkerCount: 3,
         targetJobIds: null,
         title: 'Scale Analysis Worker Pool to 3 instances',
-        reason: 'HSL MQTT 1 Hz stream burst pushed p95 latency above 1400ms during peak window.',
+        reason: 'Multi-city peak traffic pushed p95 latency above 1400ms during peak window.',
         recommendedAction: 'Invoke POST /api/v1/worker-pool/scale with targetWorkerCount=3',
         createdByAgent: 'AutonomousTransitOpsAgent (via MCP)',
         createdAt: minutesAgoIso(14),
@@ -437,7 +499,7 @@ class MockSimulationEngine {
           'get_route_performance',
           'propose_transit_mitigation'
         ],
-        anomaliesInspected: 5,
+        anomaliesInspected: 6,
         workerQueueDepthInspected: 4,
         proposalsCreated: [this.proposals[0]],
         summary:
@@ -448,7 +510,10 @@ class MockSimulationEngine {
           'Queried high-severity anomalies -> TfNSW T1 CRITICAL delay (745s) & Route 333 bunching.',
           'Inspected TfNSW T1 via get_route_performance("TFNSW", "T1") -> 58.2% on-time.',
           'Called propose_transit_mitigation() to create operational proposal prop-syd-t1-01.'
-        ]
+        ],
+        engineUsed: 'DETERMINISTIC_FALLBACK',
+        triggerType: 'SCHEDULED',
+        durationMs: 42
       }
     ];
 
@@ -479,12 +544,9 @@ class MockSimulationEngine {
 
     for (const src of this.sources) {
       if (src.enabled) {
-        const inc =
-          src.source === 'HSL'
-            ? Math.max(3, Math.round(this.hslRateLimit / 5))
-            : src.source === 'TFNSW'
-              ? 6
-              : 3;
+        const inc = src.supportsRateLimit
+          ? Math.max(3, Math.round((src.rateLimitPerSecond ?? this.hslRateLimit) / 5))
+          : 5;
         src.ingestedEventsCount += inc;
         src.lastEventAt = now;
       }
@@ -567,9 +629,12 @@ class MockSimulationEngine {
     const found = this.sources.find((s) => s.source === source);
     if (found) {
       found.enabled = options?.enabled !== undefined ? options.enabled : !found.enabled;
-      if (source === 'HSL' && options?.rateLimit !== undefined && Number.isFinite(options.rateLimit)) {
-        this.hslRateLimit = Math.max(1, Math.min(500, Math.round(options.rateLimit)));
-        found.rateLimitPerSecond = this.hslRateLimit;
+      if ((found.supportsRateLimit || source === 'HSL') && options?.rateLimit !== undefined && Number.isFinite(options.rateLimit)) {
+        const clamped = Math.max(1, Math.min(500, Math.round(options.rateLimit)));
+        if (source === 'HSL') {
+          this.hslRateLimit = clamped;
+        }
+        found.rateLimitPerSecond = clamped;
       }
       found.lastEventAt = new Date().toISOString();
       return { ...found };
@@ -589,14 +654,13 @@ class MockSimulationEngine {
 
   getSourceDiagnostics(source: TransitSource): SourceDiagnosticsDto {
     const src = this.sources.find((s) => s.source === source);
-    const ratePerSec =
-      source === 'HSL' && src?.enabled
-        ? Number(Math.min(this.hslRateLimit, Math.max(1.2, this.hslRateLimit * 0.42)).toFixed(1))
-        : src?.enabled
-          ? source === 'TFNSW'
-            ? 1.8
-            : 0.9
-          : 0;
+    const isRateLimited = Boolean(src?.supportsRateLimit ?? source === 'HSL');
+    const activeLimit = src?.rateLimitPerSecond ?? this.hslRateLimit;
+    const ratePerSec = !src?.enabled
+      ? 0
+      : isRateLimited
+        ? Number(Math.min(activeLimit, Math.max(1.2, activeLimit * 0.42)).toFixed(1))
+        : 1.5;
     return {
       source,
       lastError: null,
@@ -604,15 +668,15 @@ class MockSimulationEngine {
       nextAttemptAt: null,
       consecutiveFailures: 0,
       eventsPerSecondLastMinute: ratePerSec,
-      rateLimit: source === 'HSL' ? this.hslRateLimit : null,
-      mqttDroppedThisProcess: source === 'HSL' ? 0 : null
+      rateLimit: isRateLimited ? activeLimit : null,
+      mqttDroppedThisProcess: isRateLimited ? 0 : null
     };
   }
 
   pollSource(source: TransitSource): SourceStatusDto[] {
     const found = this.sources.find((s) => s.source === source);
     if (found && found.enabled) {
-      found.ingestedEventsCount += source === 'TFNSW' ? 18 : 12;
+      found.ingestedEventsCount += 15;
       found.lastEventAt = new Date().toISOString();
     }
     return this.getSources();
@@ -639,22 +703,31 @@ class MockSimulationEngine {
     };
   }
 
-  simulateBurst(eventCount: number, sydneyOnly: boolean): BurstResponse {
+  simulateBurst(eventCount: number, targetSource: TransitSource | 'ALL' = 'ALL'): BurstResponse {
     const count = Math.max(1, Math.min(5000, eventCount));
     const now = new Date().toISOString();
+    const distribution: Record<string, number> = {};
 
-    if (sydneyOnly) {
-      const tfnsw = this.sources.find((s) => s.source === 'TFNSW');
-      if (tfnsw) {
-        tfnsw.ingestedEventsCount += count;
-        tfnsw.lastEventAt = now;
-      }
+    if (targetSource === 'ALL') {
+      const activeSources = this.sources.filter((s) => s.source !== 'SIMULATOR');
+      const divisor = Math.max(1, activeSources.length);
+      const baseShare = Math.floor(count / divisor);
+      const remainder = count % divisor;
+      activeSources.forEach((s, idx) => {
+        const share = baseShare + (idx < remainder ? 1 : 0);
+        if (share > 0) {
+          s.ingestedEventsCount += share;
+          s.lastEventAt = now;
+          distribution[s.source] = share;
+        }
+      });
     } else {
-      const share = Math.max(1, Math.floor(count / 4));
-      for (const s of this.sources) {
-        s.ingestedEventsCount += share;
-        s.lastEventAt = now;
+      const target = this.sources.find((s) => s.source === targetSource);
+      if (target) {
+        target.ingestedEventsCount += count;
+        target.lastEventAt = now;
       }
+      distribution[targetSource] = count;
     }
 
     const newJobs = Math.max(2, Math.ceil(count / 12));
@@ -666,22 +739,29 @@ class MockSimulationEngine {
         ? `BURST_DETECTED: waitingTasks=${this.clusterMeta.waitingTasksCount} exceeds capacity; autoscaler recommends scaling up`
         : `Absorbing burst of ${count} events (${newJobs} micro-batch jobs queued)`;
 
-    if (count >= 100) {
-      const route = sydneyOnly ? this.routes[0] : this.routes[Math.floor(Math.random() * 4)];
-      route.averageDelaySeconds = Number((route.averageDelaySeconds + 42).toFixed(1));
-      route.healthStatus = computeHealthStatus(route.averageDelaySeconds);
-      route.lastUpdatedAt = now;
+    const candidateRoutes =
+      targetSource === 'ALL'
+        ? this.routes
+        : this.routes.filter((r) => r.source === targetSource);
+    const sampleRoute =
+      candidateRoutes[Math.floor(Math.random() * Math.max(1, candidateRoutes.length))] ??
+      this.routes[0];
+
+    if (count >= 100 && sampleRoute) {
+      sampleRoute.averageDelaySeconds = Number((sampleRoute.averageDelaySeconds + 42).toFixed(1));
+      sampleRoute.healthStatus = computeHealthStatus(sampleRoute.averageDelaySeconds);
+      sampleRoute.lastUpdatedAt = now;
 
       this.anomalies.unshift({
         anomalyId: shortId('anom-burst'),
-        source: route.source,
-        routeId: route.routeId,
-        routeName: route.routeName,
+        source: sampleRoute.source,
+        routeId: sampleRoute.routeId,
+        routeName: sampleRoute.routeName,
         anomalyType: count >= 250 ? 'SEVERE_DELAY' : 'VEHICLE_BUNCHING',
         severity: count >= 250 ? 'CRITICAL' : 'HIGH',
-        vehicleId: route.source === 'TFNSW' ? 'NSW-T1-B19' : `${route.source}-V44`,
-        stopName: route.source === 'TFNSW' ? 'Town Hall Station' : 'Central Hub',
-        description: `Traffic burst (${count} events) surfaced elevated delay & headway compression on ${route.routeId}.`,
+        vehicleId: `${sampleRoute.source}-${sampleRoute.routeId}-V44`,
+        stopName: `${sampleRoute.routeId} Central Hub`,
+        description: `Traffic burst (${count} events) surfaced elevated delay & headway compression on ${sampleRoute.routeId}.`,
         metricValue: count >= 250 ? 520 : 72,
         detectedAt: now
       });
@@ -706,24 +786,26 @@ class MockSimulationEngine {
       topic: 'transit.events.raw',
       requestedCount: count,
       publishedToKafka: count,
+      targetSource,
+      sourceDistribution: distribution,
       sampleEvent: {
         eventId: shortId('evt'),
-        source: sydneyOnly ? 'TFNSW' : 'HSL',
+        source: sampleRoute?.source ?? (targetSource === 'ALL' ? 'TFNSW' : targetSource),
         ingestedAt: now,
         eventTimestamp: now,
-        transportMode: sydneyOnly ? 'TRAIN' : 'TRAM',
-        agencyId: sydneyOnly ? 'SydneyTrains' : 'HSL',
-        routeId: sydneyOnly ? 'T1' : 'TRAM-4',
-        routeName: sydneyOnly ? 'T1 North Shore & Western Line' : 'HSL Tram 4 Katajanokka',
+        transportMode: sampleRoute?.transportMode ?? 'TRAIN',
+        agencyId: sampleRoute?.source ?? 'TFNSW',
+        routeId: sampleRoute?.routeId ?? 'T1',
+        routeName: sampleRoute?.routeName ?? 'Transit Route',
         directionId: '1',
-        vehicleId: sydneyOnly ? 'NSW-T1-A42' : 'HSL-TRAM-014',
-        stopId: sydneyOnly ? '200060' : 'HSL-1020411',
-        stopName: sydneyOnly ? 'Central Station' : 'Lasipalatsi',
-        latitude: sydneyOnly ? -33.883 : 60.1704,
-        longitude: sydneyOnly ? 151.207 : 24.9369,
-        speedMps: 12.4,
+        vehicleId: `${sampleRoute?.source ?? 'TRANSIT'}-VEH-042`,
+        stopId: `${sampleRoute?.source ?? 'STOP'}-101`,
+        stopName: 'Central Interchange',
+        latitude: -33.883,
+        longitude: 151.207,
+        speedMps: sampleRoute?.averageSpeedMps ?? 12.4,
         heading: 180,
-        delaySeconds: sydneyOnly ? 340 : 45,
+        delaySeconds: Math.round(sampleRoute?.averageDelaySeconds ?? 120),
         timeToStationSeconds: 95,
         expectedArrival: now,
         occupancyStatus: 'MANY_SEATS_AVAILABLE'
@@ -814,7 +896,19 @@ class MockSimulationEngine {
   killWorker(workerId: string): Record<string, unknown> {
     const target = this.workers.find((w) => w.workerId === workerId);
     if (target) {
-      const interruptedJob = target.currentJobId || shortId('job-t1');
+      const matchedRoute = target.currentJobId
+        ? this.routes.find((r) =>
+            target.currentJobId!.toLowerCase().includes(`job-${r.source.toLowerCase()}-${r.routeId.toLowerCase()}`)
+          )
+        : undefined;
+      const inferredRoute =
+        matchedRoute ??
+        this.routes[Math.floor(Math.random() * Math.max(1, this.routes.length))];
+      const inferredSource: TransitSource = inferredRoute?.source ?? 'TFNSW';
+      const inferredRouteId = inferredRoute?.routeId ?? 'T1';
+      const interruptedJob =
+        target.currentJobId ||
+        shortId(`job-${inferredSource.toLowerCase()}-${inferredRouteId.toLowerCase()}`);
       target.status = 'DEAD';
       target.failedJobsCount += 1;
       target.currentJobId = null;
@@ -826,8 +920,8 @@ class MockSimulationEngine {
       this.failedJobs.unshift({
         jobId: interruptedJob,
         jobType: 'COMPREHENSIVE_ROUTE_ANALYSIS',
-        source: 'TFNSW',
-        routeId: 'T1',
+        source: inferredSource,
+        routeId: inferredRouteId,
         attemptCount: 3,
         lastWorkerId: workerId,
         errorMessage: `Worker ${workerId} heartbeat timeout (>15s); exceeded maxRetries=3`,
@@ -868,8 +962,16 @@ class MockSimulationEngine {
     };
   }
 
-  injectDirectJob(routeId: string): RouteAnalyticsSummaryDto {
-    const found = this.routes.find((r) => r.routeId.toLowerCase() === routeId.toLowerCase()) || this.routes[0];
+  injectDirectJob(routeId: string, source?: TransitSource): RouteAnalyticsSummaryDto {
+    const found =
+      (source
+        ? this.routes.find(
+            (r) => r.source === source && r.routeId.toLowerCase() === routeId.toLowerCase()
+          )
+        : undefined) ??
+      this.routes.find((r) => r.routeId.toLowerCase() === routeId.toLowerCase()) ??
+      (source ? this.routes.find((r) => r.source === source) : undefined) ??
+      this.routes[0];
     found.analyzedEventsCount += 12;
     found.lastUpdatedAt = new Date().toISOString();
     this.totalBatchesAnalyzed += 1;
@@ -889,14 +991,16 @@ class MockSimulationEngine {
       (a) => a.severity === 'HIGH' || a.severity === 'CRITICAL'
     ).length;
 
+    const grouped = new Map<string, number[]>();
+    for (const r of this.routes) {
+      const list = grouped.get(r.source);
+      if (list) list.push(r.averageDelaySeconds);
+      else grouped.set(r.source, [r.averageDelaySeconds]);
+    }
     const bySource: Record<string, number> = {};
-    for (const sourceKey of ['TFNSW', 'TFL', 'HSL', 'MTA'] as const) {
-      const matching = this.routes.filter((r) => r.source === sourceKey);
-      if (matching.length > 0) {
-        const sourceAvg =
-          matching.reduce((sum, r) => sum + r.averageDelaySeconds, 0) / matching.length;
-        bySource[sourceKey] = Number(sourceAvg.toFixed(1));
-      }
+    for (const [sourceKey, delays] of grouped.entries()) {
+      const sourceAvg = delays.reduce((sum, d) => sum + d, 0) / delays.length;
+      bySource[sourceKey] = Number(sourceAvg.toFixed(1));
     }
 
     return {
@@ -997,7 +1101,7 @@ class MockSimulationEngine {
         proposalId: shortId('prop'),
         proposalType: 'SCALE_WORKERS',
         status: 'PENDING',
-        targetSource: 'TFNSW',
+        targetSource: null,
         targetRouteId: null,
         requestedWorkerCount: targetWorkers,
         targetJobIds: null,
@@ -1044,7 +1148,10 @@ class MockSimulationEngine {
       workerQueueDepthInspected: cluster.waitingTasksCount,
       proposalsCreated: createdProposals,
       summary: `Completed autonomous MCP inspection (${createdProposals.length} proposal(s) generated).`,
-      reasoningSteps
+      reasoningSteps,
+      engineUsed: 'DETERMINISTIC_FALLBACK',
+      triggerType: 'MANUAL',
+      durationMs: 38
     };
     this.agentRuns.unshift(run);
     this.agentRuns = this.agentRuns.slice(0, 15);
@@ -1053,6 +1160,21 @@ class MockSimulationEngine {
 
   getInvestigationRuns(): AgentInvestigationRun[] {
     return this.agentRuns.map((r) => ({ ...r }));
+  }
+
+  getAgentStatus(): AgentStatusDto {
+    return {
+      activeEngine: 'DETERMINISTIC_FALLBACK',
+      geminiConfigured: false,
+      geminiModel: 'gemini-2.5-flash',
+      scheduleEnabled: true,
+      intervalMs: 120000,
+      investigationInProgress: false,
+      recordedRunsCount: this.agentRuns.length,
+      lastRunAt: this.agentRuns[0]?.timestamp ?? null,
+      activeMcpSseSessions: 0,
+      registeredMcpToolsCount: MOCK_MCP_TOOLS.length
+    };
   }
 
   callMcpJsonRpc(rpcRequest: Record<string, unknown>): McpJsonRpcResponse {
@@ -1085,12 +1207,16 @@ class MockSimulationEngine {
       const args = (params.arguments as Record<string, unknown>) ?? {};
 
       const toolResult = this.executeMcpTool(toolName, args);
+      const isError = Boolean(
+        toolResult && typeof toolResult === 'object' && 'error' in (toolResult as Record<string, unknown>)
+      );
       return {
         jsonrpc: '2.0',
         id,
         result: {
           content: [{ type: 'text', text: JSON.stringify(toolResult, null, 2) }],
-          structuredContent: toolResult
+          structuredContent: toolResult,
+          isError
         }
       };
     }
@@ -1129,7 +1255,7 @@ class MockSimulationEngine {
           proposalId: shortId('prop'),
           proposalType: 'SCALE_WORKERS',
           status: 'PENDING',
-          targetSource: 'TFNSW',
+          targetSource: null,
           targetRouteId: null,
           requestedWorkerCount: target,
           targetJobIds: null,
@@ -1151,13 +1277,14 @@ class MockSimulationEngine {
               .split(',')
               .map((s) => s.trim())
               .filter(Boolean);
+        const matchedJob = this.failedJobs.find((j) => jobIds.includes(j.jobId));
         const reason = String(args.reason ?? 'Transient failure cleared');
         const created: OperationalProposalDto = {
           proposalId: shortId('prop'),
           proposalType: 'REPLAY_FAILED_JOBS',
           status: 'PENDING',
-          targetSource: 'TFNSW',
-          targetRouteId: null,
+          targetSource: matchedJob?.source ?? null,
+          targetRouteId: matchedJob?.routeId ?? null,
           requestedWorkerCount: null,
           targetJobIds: jobIds,
           title: `Replay ${jobIds.length} Failed DLQ Job(s)`,
