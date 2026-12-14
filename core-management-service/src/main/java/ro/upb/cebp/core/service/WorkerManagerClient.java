@@ -25,7 +25,8 @@ public class WorkerManagerClient {
                 .body(scale ? new ScaleWorkerPoolRequest(proposal.requestedWorkerCount(), proposal.reason()) : proposal.targetJobIds())
                 .retrieve().body(JsonNode.class);
         if (response == null) throw new IllegalStateException("Worker Manager returned an empty response");
-        if (scale && !response.path("decision").asText().startsWith("Scaled to " + proposal.requestedWorkerCount() + " workers"))
+        if (scale && !(response.path("decision").asText().startsWith("Scaled to " + proposal.requestedWorkerCount() + " workers")
+                || response.path("decision").asText().startsWith("Scaled/requested " + proposal.requestedWorkerCount() + " workers:")))
             throw new IllegalStateException("Worker Manager did not confirm scaling");
         if (!scale && !"REQUEUED_TO_KAFKA".equals(response.path("status").asText()))
             throw new IllegalStateException("Worker Manager did not accept replay");
