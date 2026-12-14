@@ -14,6 +14,7 @@ import ro.upb.cebp.worker.pool.VirtualWorkerPoolManager;
 import ro.upb.cebp.worker.service.WorkerHeartbeatService;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 /** REST endpoints to inspect, scale and crash-simulate the virtual worker pool. */
@@ -44,7 +45,12 @@ public class WorkerPoolController {
                 Math.min(VirtualWorkerPoolManager.MAX_WORKERS, request.targetWorkerCount()));
         workerPoolManager.scalePool(target);
         heartbeatService.emitHeartbeats();
-        return Map.of("activeWorkers", workerPoolManager.getWorkerPool().keySet(), "reason", request.reason());
+        List<String> activeWorkers = workerPoolManager.getWorkerPool().entrySet().stream()
+                .filter(e -> e.getValue() != WorkerStatus.DEAD)
+                .map(Map.Entry::getKey)
+                .toList();
+        String reason = request.reason() != null ? request.reason() : "";
+        return Map.of("activeWorkers", activeWorkers, "reason", reason);
     }
 
     @PostMapping("/worker-pool/{workerId}/kill")

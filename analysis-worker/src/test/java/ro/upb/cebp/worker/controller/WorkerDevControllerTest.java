@@ -67,11 +67,24 @@ class WorkerDevControllerTest {
 
         AnalyticalJobMessage job = processedJob();
         assertEquals("333", job.routeId());
-        assertEquals("Sydney Route 333", job.routeName());
+        assertEquals("TFNSW Route 333", job.routeName());
         assertEquals(TransitSource.TFNSW, job.source());
         assertEquals(JobType.COMPREHENSIVE_ROUTE_ANALYSIS, job.jobType());
         assertEquals(1, job.attemptCount());
         assertTrue(job.jobId().startsWith("job-"));
+    }
+
+    @Test
+    void supportsExplicitTransitSourceWithDefaultRoute() throws Exception {
+        Mockito.when(processor.process(any())).thenReturn(SampleTransitFixtures.sampleAnalyticalResult("worker-1"));
+
+        mockMvc.perform(post("/api/v1/dev/inject-job").param("source", "TFL"))
+                .andExpect(status().isOk());
+
+        AnalyticalJobMessage job = processedJob();
+        assertEquals("victoria", job.routeId());
+        assertEquals("TFL Route victoria", job.routeName());
+        assertEquals(TransitSource.TFL, job.source());
     }
 
     @Test
