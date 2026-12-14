@@ -160,4 +160,12 @@ class HttpConnectorsTest {
                 TransitSource.TFNSW, null, 3, List.of(), "scale", "queue", null, "test", Instant.now(), null);
         assertThatThrownBy(() -> new WorkerManagerClient(base).execute(p)).isInstanceOf(IllegalStateException.class);
     }
+    @Test void acceptsCurrentWorkerManagerScalingResponse() {
+        respond("/api/v1/scaling/trigger", 200,
+                "{\"targetWorkerCount\":3,\"decision\":\"Scaled/requested 3 workers: queue\"}", null);
+        var p = new OperationalProposalDto("prop-scale", ProposalType.SCALE_WORKERS, ProposalStatus.APPROVED,
+                TransitSource.TFNSW, null, 3, List.of(), "scale", "queue", null, "test", Instant.now(), null);
+        assertThatCode(() -> new WorkerManagerClient(base).execute(p)).doesNotThrowAnyException();
+    }
+
 }
