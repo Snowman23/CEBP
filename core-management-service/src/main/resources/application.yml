@@ -20,9 +20,19 @@ spring:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 10000
+        request.timeout.ms: 5000
+        max.block.ms: 3000
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
 
 cebp:
+  background:
+    enabled: ${CORE_BACKGROUND_ENABLED:true}
+  worker-manager:
+    base-url: ${WORKER_MANAGER_BASE_URL:http://worker-manager-service:8082}
   tfnsw:
     base-url: https://api.transport.nsw.gov.au/v1
     api-key: ${TFNSW_API_KEY:}

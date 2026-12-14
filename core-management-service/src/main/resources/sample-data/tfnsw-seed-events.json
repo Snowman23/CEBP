@@ -1,0 +1,10 @@
+[
+  {"route":"T1","mode":"TRAIN","agency":"SydneyTrains","stop":"200060","name":"Central Station","latitude":-33.883,"longitude":151.207,"towards":"Berowra"},
+  {"route":"T2","mode":"TRAIN","agency":"SydneyTrains","stop":"200060","name":"Central Station","latitude":-33.883,"longitude":151.207,"towards":"Leppington"},
+  {"route":"T4","mode":"TRAIN","agency":"SydneyTrains","stop":"200060","name":"Central Station","latitude":-33.883,"longitude":151.207,"towards":"Cronulla"},
+  {"route":"T8","mode":"TRAIN","agency":"SydneyTrains","stop":"200060","name":"Central Station","latitude":-33.883,"longitude":151.207,"towards":"Macarthur"},
+  {"route":"333","mode":"BUS","agency":"SydneyBuses","stop":"202210","name":"Bondi Junction","latitude":-33.891,"longitude":151.248,"towards":"North Bondi"},
+  {"route":"380","mode":"BUS","agency":"SydneyBuses","stop":"202210","name":"Bondi Junction","latitude":-33.891,"longitude":151.248,"towards":"Watsons Bay"},
+  {"route":"M52","mode":"BUS","agency":"SydneyBuses","stop":"215010","name":"Parramatta","latitude":-33.818,"longitude":151.003,"towards":"Circular Quay"},
+  {"route":"F1","mode":"FERRY","agency":"SydneyFerries","stop":"200020","name":"Circular Quay","latitude":-33.861,"longitude":151.211,"towards":"Manly"}
+]
