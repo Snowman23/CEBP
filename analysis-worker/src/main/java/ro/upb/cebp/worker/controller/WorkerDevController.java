@@ -28,9 +28,21 @@ public class WorkerDevController {
     }
 
     @PostMapping("/dev/inject-job")
-    @Operation(summary = "[Member 3 Standalone Dev Tool] Execute a sample TfNSW analytical job directly without needing Worker Manager")
-    public AnalyticalResultMessage devInjectJob(@RequestParam(defaultValue = "T1") String routeId) {
-        AnalyticalJobMessage sample = SampleTransitFixtures.sampleAnalyticalJob(TransitSource.TFNSW, routeId);
+    @Operation(summary = "[Member 3 Standalone Dev Tool] Execute a sample analytical job directly without needing Worker Manager")
+    public AnalyticalResultMessage devInjectJob(
+            @RequestParam(required = false) String routeId,
+            @RequestParam(required = false) TransitSource source) {
+        TransitSource effectiveSource = (source != null && source.isOperationalFeed())
+                ? source
+                : TransitSource.TFNSW;
+        String effectiveRoute = (routeId == null || routeId.isBlank())
+                ? SampleTransitFixtures.defaultRouteFor(effectiveSource)
+                : routeId.trim();
+        AnalyticalJobMessage sample = SampleTransitFixtures.sampleAnalyticalJob(effectiveSource, effectiveRoute);
         return jobProcessor.process(sample);
+    }
+
+    AnalyticalResultMessage devInjectJob(String routeId) {
+        return devInjectJob(routeId, null);
     }
 }

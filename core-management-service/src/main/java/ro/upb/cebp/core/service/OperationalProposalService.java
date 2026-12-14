@@ -5,7 +5,6 @@ import org.springframework.transaction.annotation.Transactional;
 import ro.upb.cebp.common.dto.CreateProposalRequest;
 import ro.upb.cebp.common.dto.OperationalProposalDto;
 import ro.upb.cebp.common.enums.ProposalStatus;
-import ro.upb.cebp.common.enums.TransitSource;
 import ro.upb.cebp.core.domain.OperationalProposalEntity;
 import ro.upb.cebp.core.repository.OperationalProposalRepository;
 import java.time.Instant;
@@ -41,7 +40,7 @@ public class OperationalProposalService {
         var dto = new OperationalProposalDto(
                 "prop-" + UUID.randomUUID(),
                 request.proposalType(), ProposalStatus.PENDING,
-                request.targetSource() != null ? request.targetSource() : TransitSource.TFNSW,
+                request.targetSource(),
                 request.targetRouteId(), request.requestedWorkerCount(), request.targetJobIds(),
                 request.title(), request.reason(), request.recommendedAction(),
                 request.createdByAgent() != null ? request.createdByAgent() : "AutonomousTransitOpsAgent",

@@ -11,7 +11,9 @@ import ro.upb.cebp.worker.pool.VirtualWorkerPoolManager;
 import ro.upb.cebp.worker.service.WorkerHeartbeatService;
 
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -121,5 +123,28 @@ class WorkerPoolControllerTest {
     void wrongHttpMethodsAreNotMapped() throws Exception {
         mockMvc.perform(get("/api/v1/worker-pool/worker-1/kill")).andExpect(status().isMethodNotAllowed());
         mockMvc.perform(post("/api/v1/worker-pool")).andExpect(status().isMethodNotAllowed());
+    }
+
+    @Test
+    void scaleWithNullReasonDefaultsToEmptyString() throws Exception {
+        mockMvc.perform(post("/api/v1/worker-pool/scale")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetWorkerCount\":3}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reason").value(""))
+                .andExpect(jsonPath("$.activeWorkers", hasSize(3)));
+    }
+
+    @Test
+    void scaleExcludesKilledDeadWorkersFromActiveWorkers() throws Exception {
+        pool.markWorkerDead("worker-2");
+
+        mockMvc.perform(post("/api/v1/worker-pool/scale")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetWorkerCount\":3,\"reason\":\"scale around dead\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activeWorkers", hasSize(2)))
+                .andExpect(jsonPath("$.activeWorkers", not(hasItem("worker-2"))))
+                .andExpect(jsonPath("$.activeWorkers", containsInAnyOrder("worker-1", "worker-3")));
     }
 }

@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+*.pbix
+ssss
+web-client/node_modules
+web-client/dist
+web-client/coverage
+**/target
+**/*.log
+.idea
+.vscode

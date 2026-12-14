@@ -1,6 +1,7 @@
 package ro.upb.cebp.core.ingestion;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.google.transit.realtime.GtfsRealtime;
 import org.springframework.stereotype.Component;
 import ro.upb.cebp.common.enums.*;
 import ro.upb.cebp.common.events.NormalizedTransitEvent;
@@ -82,5 +83,117 @@ public class TransitNormalizer {
                 n.path("oper").asText("") + ":" + n.path("veh").asText(""), text(n, "stop"), null,
                 number(n, "lat"), number(n, "long"), number(n, "spd"), integer(n, "hdg"),
                 deviation == null ? null : Math.negateExact(deviation), null, null, null, Map.of("mqttTopic", topic));
+    }
+
+    public List<NormalizedTransitEvent> gtfsRealtime(TransitSource source, String agencyId,
+            TransportMode defaultMode, byte[] payload, Instant now, int maxEvents) {
+        if (payload == null || payload.length == 0) {
+            throw new IllegalArgumentException("GTFS-RT payload is empty");
+        }
+        GtfsRealtime.FeedMessage feed;
+        try {
+            feed = GtfsRealtime.FeedMessage.parseFrom(payload);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Invalid GTFS-RT protobuf payload", e);
+        }
+        Instant headerTs = feed.hasHeader() && feed.getHeader().hasTimestamp() && feed.getHeader().getTimestamp() > 0
+                ? Instant.ofEpochSecond(feed.getHeader().getTimestamp()) : now;
+        var result = new ArrayList<NormalizedTransitEvent>();
+        for (var entity : feed.getEntityList()) {
+            if (maxEvents > 0 && result.size() >= maxEvents) {
+                break;
+            }
+            if (entity.hasTripUpdate()) {
+                var event = normalizeTripUpdate(source, agencyId, defaultMode, entity.getId(),
+                        entity.getTripUpdate(), headerTs, now);
+                if (event != null) {
+                    result.add(event);
+                }
+            } else if (entity.hasVehicle()) {
+                var event = normalizeVehiclePosition(source, agencyId, defaultMode, entity.getId(),
+                        entity.getVehicle(), headerTs, now);
+                if (event != null) {
+                    result.add(event);
+                }
+            }
+        }
+        return result;
+    }
+
+    private NormalizedTransitEvent normalizeTripUpdate(TransitSource source, String agencyId,
+            TransportMode defaultMode, String entityId, GtfsRealtime.TripUpdate tu,
+            Instant headerTs, Instant now) {
+        var trip = tu.getTrip();
+        String routeId = trip.hasRouteId() ? trip.getRouteId() : null;
+        if (routeId == null || routeId.isBlank()) {
+            return null;
+        }
+        String directionId = trip.hasDirectionId() ? String.valueOf(trip.getDirectionId()) : null;
+        String vehicleId = tu.hasVehicle() && tu.getVehicle().hasId() && !tu.getVehicle().getId().isBlank()
+                ? tu.getVehicle().getId() : null;
+        Instant ts = tu.hasTimestamp() && tu.getTimestamp() > 0
+                ? Instant.ofEpochSecond(tu.getTimestamp()) : headerTs;
+
+        String stopId = null;
+        Integer delay = tu.hasDelay() ? tu.getDelay() : null;
+        Instant expectedArrival = null;
+        if (tu.getStopTimeUpdateCount() > 0) {
+            var stu = tu.getStopTimeUpdate(0);
+            if (stu.hasStopId() && !stu.getStopId().isBlank()) {
+                stopId = stu.getStopId();
+            }
+            if (stu.hasArrival() && stu.getArrival().hasDelay()) {
+                delay = stu.getArrival().getDelay();
+            } else if (stu.hasDeparture() && stu.getDeparture().hasDelay()) {
+                delay = stu.getDeparture().getDelay();
+            }
+            if (stu.hasArrival() && stu.getArrival().hasTime() && stu.getArrival().getTime() > 0) {
+                expectedArrival = Instant.ofEpochSecond(stu.getArrival().getTime());
+            } else if (stu.hasDeparture() && stu.getDeparture().hasTime() && stu.getDeparture().getTime() > 0) {
+                expectedArrival = Instant.ofEpochSecond(stu.getDeparture().getTime());
+            }
+        }
+        Integer tts = expectedArrival != null
+                ? (int) Math.max(0, Duration.between(now, expectedArrival).getSeconds()) : null;
+        String eventId = gtfsId(source, entityId, routeId, stopId, ts);
+        return new NormalizedTransitEvent(eventId, source, now, ts, defaultMode, agencyId,
+                routeId, routeId, directionId, vehicleId, stopId, null, null, null, null, null,
+                delay, tts, expectedArrival, null,
+                Map.of("gtfsType", "TRIP_UPDATE", "entityId", entityId));
+    }
+
+    private NormalizedTransitEvent normalizeVehiclePosition(TransitSource source, String agencyId,
+            TransportMode defaultMode, String entityId, GtfsRealtime.VehiclePosition vp,
+            Instant headerTs, Instant now) {
+        var trip = vp.getTrip();
+        String routeId = trip.hasRouteId() ? trip.getRouteId() : null;
+        if (routeId == null || routeId.isBlank()) {
+            return null;
+        }
+        String directionId = trip.hasDirectionId() ? String.valueOf(trip.getDirectionId()) : null;
+        String vehicleId = vp.hasVehicle() && vp.getVehicle().hasId() && !vp.getVehicle().getId().isBlank()
+                ? vp.getVehicle().getId() : null;
+        String stopId = vp.hasStopId() && !vp.getStopId().isBlank() ? vp.getStopId() : null;
+        Instant ts = vp.hasTimestamp() && vp.getTimestamp() > 0
+                ? Instant.ofEpochSecond(vp.getTimestamp()) : headerTs;
+        Double lat = vp.hasPosition() && vp.getPosition().hasLatitude()
+                ? (double) vp.getPosition().getLatitude() : null;
+        Double lon = vp.hasPosition() && vp.getPosition().hasLongitude()
+                ? (double) vp.getPosition().getLongitude() : null;
+        Double speed = vp.hasPosition() && vp.getPosition().hasSpeed()
+                ? (double) vp.getPosition().getSpeed() : null;
+        Integer heading = vp.hasPosition() && vp.getPosition().hasBearing()
+                ? Math.round(vp.getPosition().getBearing()) : null;
+        String occupancy = vp.hasOccupancyStatus() ? vp.getOccupancyStatus().name() : null;
+        String eventId = gtfsId(source, entityId, routeId, stopId, ts);
+        return new NormalizedTransitEvent(eventId, source, now, ts, defaultMode, agencyId,
+                routeId, routeId, directionId, vehicleId, stopId, null, lat, lon, speed, heading,
+                null, null, null, occupancy,
+                Map.of("gtfsType", "VEHICLE_POSITION", "entityId", entityId));
+    }
+
+    private String gtfsId(TransitSource source, String entityId, String routeId, String stopId, Instant ts) {
+        String key = source + ":" + entityId + ":" + routeId + ":" + stopId + ":" + ts;
+        return UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString();
     }
 }

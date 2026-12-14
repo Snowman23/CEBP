@@ -1,0 +1,10 @@
+[
+  {"route":"victoria","mode":"METRO","agency":"TfL","stop":"940GZZLUOXC","name":"Oxford Circus","latitude":51.5152,"longitude":-0.1419,"towards":"Brixton"},
+  {"route":"central","mode":"METRO","agency":"TfL","stop":"940GZZLULVT","name":"Liverpool Street","latitude":51.5178,"longitude":-0.0823,"towards":"Ealing Broadway"},
+  {"route":"piccadilly","mode":"METRO","agency":"TfL","stop":"940GZZLUKCX","name":"King's Cross St. Pancras","latitude":51.5308,"longitude":-0.1238,"towards":"Heathrow"},
+  {"route":"elizabeth","mode":"TRAIN","agency":"TfL","stop":"910GPADTLL","name":"Paddington","latitude":51.5154,"longitude":-0.1755,"towards":"Abbey Wood"},
+  {"route":"148","mode":"BUS","agency":"TfL","stop":"490000248N","name":"Victoria Station","latitude":51.4965,"longitude":-0.1447,"towards":"White City"},
+  {"route":"24","mode":"BUS","agency":"TfL","stop":"490000015K","name":"Trafalgar Square","latitude":51.5080,"longitude":-0.1281,"towards":"Hampstead Heath"},
+  {"route":"dlr","mode":"METRO","agency":"TfL","stop":"940GZZDLCAN","name":"Canary Wharf","latitude":51.5051,"longitude":-0.0209,"towards":"Bank"},
+  {"route":"RB1","mode":"FERRY","agency":"TfL","stop":"930GWMR","name":"Westminster Pier","latitude":51.5015,"longitude":-0.1232,"towards":"Woolwich"}
+]

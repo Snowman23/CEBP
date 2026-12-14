@@ -1,0 +1,16 @@
+* [33mc3224be[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mfeature/mcp-ai-ui-member4[m[33m, [m[1;31morigin/feature/mcp-ai-ui-member4[m[33m)[m Improved UI
+* [33mcea6cbc[m Initial UI
+* [33m16f879c[m[33m ([m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m, [m[1;32mmain[m[33m)[m Delete worker-manager-service/src/main/java/ro/upb/cebp/workermanager/autoscaler/Unused.java
+*   [33mffeb767[m done
+[32m|[m[33m\[m  
+[32m|[m * [33m77cbbe1[m Modularize Worker Manager services for registry, batching, retries, metrics and autoscaling
+* [33m|[m [33m027f8a4[m member2 pt1
+[34m|[m[33m\[m[33m|[m 
+[34m|[m * [33mce99f67[m Implement Member 2 Worker Manager: batching, telemetry, watchdog, retries, metrics, and scaling
+[34m|[m[34m/[m  
+*   [33m51b420b[m initial structure
+[36m|[m[1;31m\[m  
+[36m|[m * [33m350859b[m Add files via upload
+* [1;31m|[m [33m3452eeb[m initial structure
+[1;31m|[m[1;31m/[m  
+* [33me982d5e[m Initial commit

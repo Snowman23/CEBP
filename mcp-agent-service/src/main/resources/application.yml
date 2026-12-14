@@ -13,8 +13,27 @@ cebp:
     core-management-url: ${CORE_MANAGEMENT_BASE_URL:http://localhost:8081}
     worker-manager-url: ${WORKER_MANAGER_BASE_URL:http://localhost:8082}
     analytics-results-url: ${ANALYTICS_RESULTS_BASE_URL:http://localhost:8083}
+  http:
+    connect-timeout-ms: ${MCP_HTTP_CONNECT_TIMEOUT_MS:2000}
+    read-timeout-ms: ${MCP_HTTP_READ_TIMEOUT_MS:5000}
+    gemini-read-timeout-ms: ${GEMINI_READ_TIMEOUT_MS:20000}
+  mcp:
+    offline-fallback-enabled: ${MCP_OFFLINE_FALLBACK_ENABLED:false}
+    sse-keepalive-interval-ms: ${MCP_SSE_KEEPALIVE_MS:15000}
+    max-sse-sessions: ${MCP_MAX_SSE_SESSIONS:50}
+    sse-session-idle-timeout-ms: ${MCP_SSE_SESSION_IDLE_TIMEOUT_MS:1800000}
+  security:
+    allowed-origins: ${MCP_CORS_ALLOWED_ORIGINS:http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173}
   ai:
     gemini-api-key: ${GEMINI_API_KEY:}
+    gemini-model: ${GEMINI_MODEL:gemini-2.5-flash}
+    gemini-base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+    max-tool-iterations: ${GEMINI_MAX_TOOL_ITERATIONS:6}
+  agent:
+    schedule-enabled: ${AGENT_SCHEDULE_ENABLED:true}
+    initial-delay-ms: ${AGENT_INITIAL_DELAY_MS:30000}
+    interval-ms: ${AGENT_INTERVAL_MS:120000}
+    max-history-size: ${AGENT_MAX_HISTORY_SIZE:50}
 
 springdoc:
   swagger-ui:
